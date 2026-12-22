@@ -1,0 +1,13 @@
+{
+    "display_name": "Sword HUD (เกิดใหม่เป็นดาบ)",
+    "loading_order": 100,
+    "generate_interceptor": "swordHudInterceptor",
+    "requires": [],
+    "optional": [],
+    "js": "index.js",
+    "css": "style.css",
+    "author": "B2-Boy",
+    "version": "1.0.0",
+    "homePage": "https://github.com/B2-Boy/sword-hud",
+    "auto_update": true
+}
