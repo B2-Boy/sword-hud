@@ -1,0 +1,473 @@
+// กติกาและการคำนวณของ Sword HUD (ไม่แตะหน้าจอและ SillyTavern จึงทดสอบแยกได้)
+// ทุกค่าคิดใหม่จากประวัติแชตทุกครั้ง: สถานะที่บอทส่ง + เหตุการณ์ที่ผู้เล่นกดในแชทเฮด
+// ดังนั้น swipe, regenerate หรือลบข้อความ ค่าจะย้อนตามเอง
+
+export const HUNTING = 'ช่วงชิง';
+export const RANKS = ['F', 'E', 'D', 'C', 'B', 'A'];
+export const APTS = ['ดาบ', 'ว่องไว', 'เวท', 'ทรหด'];
+
+// ค่าตั้งต้นสำหรับการ์ดรุ่นเก่า (การ์ด v4 ส่งค่าทั้งหมดมาเองใน data.extensions.sword_hud)
+export const DEFAULT_CFG = {
+    monsters: [
+        ['ก็อบลิน', 'F', 'ซุ่มเงียบ', 'ขว้างแม่น'], ['ค้างคาว', 'F', 'คลื่นเสียง', 'มองในมืด'], ['สไลม์', 'F', 'ต้านกรด', 'คืนรูป'],
+        ['หมาป่า', 'E', 'สัมผัสไว', 'พุ่งทะยาน'], ['แมงมุม', 'E', 'ใยเหนียว', 'พิษอ่อน'], ['โครงกระดูก', 'E', 'ต้านพิษ', 'วิชาดาบ'],
+        ['ซาลาแมนเดอร์', 'D', 'เสริมไฟ', 'ต้านไฟ'], ['เหยี่ยวพายุ', 'D', 'ใบมีดลม', 'ตาเหยี่ยว'], ['กิ้งก่าสายฟ้า', 'D', 'ประกายสายฟ้า', 'ต้านสายฟ้า'],
+        ['หมาป่าหิมะ', 'D', 'คมน้ำแข็ง', 'ต้านหนาว'], ['หมีสองหัว', 'D', 'พละกำลัง', 'หนังหนา'],
+    ],
+    rankLevel: { F: 1, E: 2, D: 3, C: 4, B: 5, A: 6 },
+    skills: {
+        'ช่วงชิง': ['ล่าสกิล', 'ล้มมอนแล้วชิงสกิลของมันได้ ทอยแยกทีละสกิล ได้เลเวลเท่าของมัน'],
+        'กระแสจิต': ['ติดตัว', 'คุยกับผู้ถือในใจ คนอื่นไม่ได้ยิน', '0 MP'],
+        'พลังจิต': ['ใช้งาน', 'ขยับและลอยตัวดาบได้เอง', '5 MP'],
+        'แบ่งปันสกิล': ['ติดตัว', 'ให้ผู้ถือใช้สกิลของดาบได้', '0 MP'],
+        'ประเมิน': ['ใช้งาน', 'ดูข้อมูลและจุดอ่อนของเป้าหมาย', '3 MP'],
+        'ฟื้นฟู': ['ใช้งาน', 'รักษาบาดแผลให้ผู้ถือ', '10 MP'],
+        'เสริมร่างกาย': ['ใช้งาน', 'เพิ่มแรงและความเร็วให้ผู้ถือชั่วครู่', '6 MP'],
+    },
+    stages: [[1, 'ดาบสนิม', 'ใบดาบขึ้นสนิม แต่จิตยังคม'], [10, 'ดาบเหล็กตื่นรู้', 'สนิมหลุด พลังจิตแรงขึ้น'],
+        [25, 'ดาบรูนวิญญาณ', 'อักขระบนใบดาบเรืองแสง'], [50, 'ดาบดาราอรุณ', 'ร่างสูงสุดที่ยังไม่มีใครเคยเห็น']],
+    odds: [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 99],
+    formulas: { hp: [25, 5], mp: [45, 5] },
+    materials: {}, stone: ['หินเวทก้อนเล็ก', 20],
+    potion: { name: 'น้ำยาฟื้นฟู', price: 100, heal: 30 },
+    startGold: 0, startPotions: 0,
+    jobs: [], jobFee: 500, aptBase: {}, apt: {},
+    quests: [], rankNeed: [2, 3, 4, 5, 6], maxQuests: 3,
+    fusion: { cost: 2, minLv: 3 }, recipes: [],
+};
+
+export function makeCfg(card) {
+    const c = card ?? {};
+    return { ...DEFAULT_CFG, ...c, skills: { ...DEFAULT_CFG.skills, ...(c.skills ?? {}) }, full: (c.version ?? 1) >= 2 };
+}
+
+// ---------- อ่านบล็อกสถานะ ----------
+
+export const num = (s, def) => {
+    const m = String(s ?? '').replaceAll(',', '').match(/-?\d+/);
+    return m ? Number(m[0]) : def;
+};
+export const has = s => !!s && s !== '-' && s !== 'ไม่มี' && s !== 'เว้นว่าง';
+export const clean = s => String(s ?? '').replace(/[|{}]/g, ' ').trim();
+const bare = s => clean(String(s ?? '').replace(/👑/g, '').replace(/[(（[].*$/, ''));
+const pair = (s, max) => {
+    const [a, b] = String(s ?? '').split('/');
+    return [num(a, 0), num(b, max)];
+};
+
+export function statusBlock(text) {
+    const all = [...String(text ?? '').matchAll(/<sword_status>([\s\S]*?)<\/sword_status>/gi)];
+    return all.length ? all[all.length - 1][1] : null;
+}
+export function parseFields(block) {
+    const d = {};
+    for (const line of String(block ?? '').split(/\r\n?|\n/)) {
+        const m = line.replaceAll('*', '').match(/^[\s-]*([a-z_]+)\s*[:：](.*)$/i);
+        if (m) d[m[1].toLowerCase()] = m[2].trim();
+    }
+    return d;
+}
+export function parseSkills(s) {
+    return String(s ?? '').split(/[,，、]/).map(x => {
+        const tag = /Lv\.?\s*(\d+)/i, m = x.match(tag), [name, lv] = x.replace(tag, '').split(/[:：]/);
+        return [bare(name), Math.max(1, Math.min(10, num(m ? m[1] : lv, 1)))];
+    }).filter(x => has(x[0]));
+}
+// prey: "ชื่อ x2 | สกิล:เลเวล, สกิล:เลเวล ; ชื่อ | ..."  มอนที่อยู่ในตารางใช้สกิลและเลเวลจากตารางเสมอ
+export function parsePrey(text, cfg) {
+    if (!has(text)) return [];
+    return String(text).split(/[;；]/).map(part => {
+        const [head = '', list = ''] = part.split(/[|｜]/);
+        let name = head.trim(), count = 1;
+        const m = name.match(/^(.*?)\s*(?:[x×]\s*(\d+)|(\d+)\s*(?:ตัว|ตน))$/i);
+        if (m) [name, count] = [m[1], Number(m[2] ?? m[3])];
+        name = bare(name);
+        if (!has(name)) return null;
+        const known = cfg.monsters.find(x => x[0] === name);
+        const skills = known
+            ? [known[2], known[3]].map(s => [s, Math.min(10, cfg.rankLevel[known[1]] + (known[4] ? 1 : 0))])
+            : parseSkills(list).filter(s => s[0] !== HUNTING).slice(0, 3).map(s => [s[0], Math.min(6, s[1])]);
+        return { name, count: Math.min(10, Math.max(1, count || 1)), skills, rank: known?.[1] ?? null, boss: !!known?.[4] };
+    }).filter(Boolean);
+}
+
+// ค่าที่จำต่อจากบล็อกก่อนได้ ถ้าบล็อกใหม่ไม่ได้ใส่มา
+const STICKY = ['loc', 'time', 'mode', 'lv', 'exp', 'mp', 'rust', 'cores', 'fran_lv', 'hp', 'bond', 'skills'];
+
+// ---------- ค่าที่ใช้ร่วมกัน ----------
+
+const isBot = m => !!m && !m.isUser && !m.isSystem && !m.isNarrator;
+export function lastBot(messages) {
+    for (let i = messages.length - 1; i >= 0; i--) if (isBot(messages[i])) return i;
+    return -1;
+}
+const jobOf = (S, cfg) => cfg.jobs.find(j => j.id === S.job) ?? null;
+const curLv = S => S.over.lv ?? S.lv;
+const franLv = S => num(S.fields.fran_lv, 1);
+function maxOf(S, cfg, key) {
+    if (cfg.full) {
+        const [base, step] = cfg.formulas[key];
+        return base + step * (key === 'hp' ? franLv(S) : curLv(S)) + (jobOf(S, cfg)?.[key] ?? 0) + S.offsets[key];
+    }
+    return S.over[`${key}Max`] ?? pair(S.fields[key], key === 'hp' ? 40 : 50)[1];
+}
+const curOf = (S, cfg, key) => Math.min(S.over[key] ?? pair(S.fields[key], 0)[0], maxOf(S, cfg, key));
+export const priceOf = (cfg, item) => Object.values(cfg.materials).find(m => m[0] === item)?.[1] ?? cfg.stone[1];
+export const questProgress = (S, q) => Math.min(q.n, q.kill ? S.quests.get(q.id)?.kills ?? 0 : S.items.get(q.item) ?? 0);
+export const money = n => `${Number(n).toLocaleString('en-US')} G`;
+
+// ---------- พับประวัติแชตเป็นสถานะ ----------
+
+function applyStatus(S, m, i, cfg) {
+    if (!m || m.isUser) return;
+    const block = statusBlock(m.mes);
+    if (block === null) return;
+    const d = parseFields(block);
+    for (const key of STICKY) if (!has(d[key]) && S.fields[key] !== undefined) d[key] = S.fields[key];
+    const lv = num(d.lv, S.started ? S.lv : 1);
+    if (!S.started) {
+        S.started = true;
+        S.lv = S.lvTop = lv;
+        S.sp = Math.max(0, num(d.sp, 0));
+        for (const [name, l] of parseSkills(d.skills)) S.skills.set(name, l);
+        if (!S.skills.has(HUNTING)) S.skills.set(HUNTING, 1);
+    } else {
+        // แต้มสกิลเป็นของตัวเสริม: เพิ่มตามเลเวลดาบที่ขึ้น
+        if (lv > S.lvTop) {
+            S.sp += lv - S.lvTop;
+            S.lvTop = lv;
+        }
+        S.lv = lv;
+    }
+    S.fields = d;
+    S.statusAt = i;
+    S.over = {};
+    S.fresh = new Set();
+    S.prey = parsePrey(d.prey, cfg);
+    if (!cfg.full) return;
+    for (const p of S.prey) {
+        const item = cfg.materials[p.name]?.[0] ?? cfg.stone[0];
+        S.items.set(item, (S.items.get(item) ?? 0) + p.count);
+        for (const [id, state] of S.quests) {
+            if (state.since < i && cfg.quests.find(q => q.id === id)?.kill === p.name) state.kills += p.count;
+        }
+    }
+}
+
+// คืนค่า true ถ้าเหตุการณ์มีผลจริง (เงื่อนไขครบ)
+const APPLY = {
+    hunt(S, e, cfg, say) {
+        for (const ev of e.hunt.log ?? []) {
+            S.skills.set(ev.name, Math.max(S.skills.get(ev.name) ?? 0, ev.lv));
+            S.removed.delete(ev.name);
+            if (ev.up) [S.sp, S.lvTop] = [ev.left, ev.at];          // รูปแบบของตัวเสริม 1.0
+            else if (e.pos === S.statusAt) S.fresh.add(ev.name);
+        }
+        for (const line of e.hunt.lines ?? []) say(line);
+        return true;
+    },
+    up(S, e, cfg, say) {
+        const cur = S.skills.get(e.name) ?? e.from ?? 0;
+        if (!cur || cur >= 10 || S.sp < 1) return false;
+        S.skills.set(e.name, cur + 1);
+        S.sp -= 1;
+        say(`ใช้ 1 แต้มสกิล อัปเกรด ${e.name} เป็น Lv.${cur + 1}${e.name === HUNTING ? ` (โอกาสช่วงชิง ${cfg.odds[cur + 1]}%)` : ''}`);
+        return true;
+    },
+    sell(S, e, cfg, say) {
+        let total = 0;
+        const sold = [];
+        for (const [item, qty] of e.list) {
+            const have = S.items.get(item) ?? 0, n = Math.min(have, qty);
+            if (n <= 0) continue;
+            S.items.set(item, have - n);
+            total += priceOf(cfg, item) * n;
+            sold.push(`${item} x${n}`);
+        }
+        if (!sold.length) return false;
+        S.gold += total;
+        say(`ขาย ${sold.join(', ')} ได้ ${money(total)}`);
+        return true;
+    },
+    buy(S, e, cfg, say) {
+        const p = cfg.potion;
+        if (S.gold < p.price) return false;
+        S.gold -= p.price;
+        S.potions += 1;
+        say(`ซื้อ${p.name} 1 ขวด (จ่าย ${money(p.price)})`);
+        return true;
+    },
+    use(S, e, cfg, say, set) {
+        if (S.potions < 1) return false;
+        S.potions -= 1;
+        const max = maxOf(S, cfg, 'hp'), next = Math.min(max, curOf(S, cfg, 'hp') + cfg.potion.heal);
+        set('hp', next);
+        say(`ฟรานดื่ม${cfg.potion.name} ตอนนี้ HP เป็น ${next}/${max} แล้ว`);
+        return true;
+    },
+    job(S, e, cfg, say) {
+        const job = cfg.jobs.find(j => j.id === e.job);
+        if (!job || S.job === job.id) return false;
+        if (S.job) {
+            if (S.gold < cfg.jobFee) return false;
+            S.gold -= cfg.jobFee;
+            say(`ฟรานเปลี่ยนอาชีพเป็น${job.name}ที่กิลด์ (จ่าย ${money(cfg.jobFee)})`);
+        } else say(`ฟรานลงทะเบียนกับกิลด์นักผจญภัย อาชีพ${job.name} แรงก์ ${RANKS[S.rank]}`);
+        S.job = job.id;
+        return true;
+    },
+    accept(S, e, cfg, say) {
+        const q = cfg.quests.find(x => x.id === e.quest);
+        if (!q || !S.job || S.quests.has(q.id) || RANKS.indexOf(q.rank) > S.rank || S.quests.size >= cfg.maxQuests) return false;
+        S.quests.set(q.id, { since: e.pos, kills: 0 });
+        say(`ฟรานรับเควสต์กิลด์ "${q.name}" (รางวัล ${money(q.gold)})`);
+        return true;
+    },
+    abandon(S, e, cfg, say) {
+        const q = cfg.quests.find(x => x.id === e.quest);
+        if (!q || !S.quests.delete(q.id)) return false;
+        say(`ฟรานยกเลิกเควสต์ "${q.name}"`);
+        return true;
+    },
+    turnin(S, e, cfg, say) {
+        const q = cfg.quests.find(x => x.id === e.quest);
+        if (!q || !S.quests.has(q.id) || questProgress(S, q) < q.n) return false;
+        if (q.item) S.items.set(q.item, S.items.get(q.item) - q.n);
+        S.quests.delete(q.id);
+        S.gold += q.gold;
+        S.done.set(q.id, (S.done.get(q.id) ?? 0) + 1);
+        let promoted = '';
+        // นับเลื่อนแรงก์เฉพาะเควสต์แรงก์ตัวเองหรือต่ำกว่าหนึ่งขั้น
+        if (S.rank < RANKS.length - 1 && RANKS.indexOf(q.rank) >= S.rank - 1) {
+            S.rankProg += 1;
+            if (S.rankProg >= cfg.rankNeed[S.rank]) {
+                S.rank += 1;
+                S.rankProg = 0;
+                promoted = ` และได้เลื่อนเป็นแรงก์ ${RANKS[S.rank]}`;
+            }
+        }
+        say(`ฟรานส่งเควสต์ "${q.name}" สำเร็จ ได้ ${money(q.gold)}${promoted}`);
+        return true;
+    },
+    fuse(S, e, cfg, say) {
+        const r = cfg.recipes.find(x => x.name === e.name);
+        if (!r || S.skills.has(r.name) || S.sp < cfg.fusion.cost) return false;
+        const lvs = r.from.map(n => S.skills.get(n) ?? 0);
+        if (lvs.some(l => l < cfg.fusion.minLv)) return false;
+        const lv = Math.min(...lvs);
+        S.sp -= cfg.fusion.cost;
+        S.skills.set(r.name, lv);
+        S.removed.delete(r.name);
+        S.fresh.add(r.name);
+        say(`หลอมรวม ${r.from.join(' + ')} เป็นสกิลใหม่ "${r.name}" Lv.${lv}`);
+        return true;
+    },
+    edit(S, e, cfg, say, set) {
+        const s = e.set ?? {};
+        if (s.lv !== undefined) {
+            set('lv', s.lv);
+            S.lvTop = s.lv;
+        }
+        for (const key of ['hp', 'mp']) {
+            if (s[`${key}Max`] === undefined) continue;
+            if (cfg.full) S.offsets[key] += s[`${key}Max`] - maxOf(S, cfg, key);
+            else set(`${key}Max`, s[`${key}Max`]);
+        }
+        for (const key of ['hp', 'mp', 'exp', 'bond']) if (s[key] !== undefined) set(key, s[key]);
+        if (s.sp !== undefined) S.sp = s.sp;
+        if (s.gold !== undefined) S.gold = s.gold;
+        if (s.rank !== undefined) [S.rank, S.rankProg] = [s.rank, 0];
+        for (const [name, lv] of e.add ?? []) {
+            S.skills.set(name, lv);
+            S.removed.delete(name);
+        }
+        for (const name of e.remove ?? []) {
+            S.skills.delete(name);
+            S.removed.add(name);
+        }
+        say('ผู้ถือปรับค่าในระบบ ให้ใช้ค่าที่ยืนยันด้านล่าง');
+        return true;
+    },
+};
+
+/**
+ * messages: [{ isUser, isSystem, isNarrator, mes, hunt, statusTs, anchors }]
+ * journal:  [{ id, at, ts, t, ... }] เหตุการณ์ที่ผู้เล่นกด (ผูกกับข้อความล่าสุดในตอนนั้น)
+ *           id เป็นรหัสของเหตุการณ์ ส่วนรหัสเควสต์/อาชีพอยู่ในช่อง quest และ job
+ * upTo = อ่านสถานะถึงข้อความไหน (ตอน swipe จะไม่อ่านข้อความที่กำลังถูกแทน)
+ */
+export function compute({ messages, journal = [], cfg, upTo = messages.length - 1 }) {
+    const S = {
+        started: false, statusAt: -1, fields: {}, over: {}, prey: [],
+        lv: 1, lvTop: 1, sp: 0, skills: new Map(), removed: new Set(), fresh: new Set(), offsets: { hp: 0, mp: 0 },
+        gold: cfg.startGold, potions: cfg.startPotions, items: new Map(),
+        job: null, rank: 0, rankProg: 0, quests: new Map(), done: new Map(),
+        news: [], events: 0, applied: new Set(),
+    };
+    const end = messages.length - 1;
+    const anchor = new Map();
+    messages.forEach((m, i) => (m.anchors ?? []).forEach(id => anchor.set(id, i)));
+    const events = [];
+    messages.slice(0, upTo + 1).forEach((m, i) => {
+        if (m.hunt) events.push({ t: 'hunt', pos: i, ts: m.hunt.ts ?? 0, hunt: m.hunt });
+    });
+    for (const e of journal) {
+        const pos = anchor.get(e.id) ?? e.at;
+        if (pos >= 0 && pos <= end) events.push({ ...e, pos });
+    }
+    events.sort((a, b) => a.pos - b.pos || a.ts - b.ts);
+    // ประกาศผลครั้งเดียว: เฉพาะเหตุการณ์ที่บอทยังไม่ได้ตอบต่อ
+    const replied = lastBot(messages.slice(0, upTo + 1));
+    let k = 0;
+    for (let i = 0; i <= end; i++) {
+        if (i <= upTo) applyStatus(S, messages[i], i, cfg);
+        for (; k < events.length && events[k].pos === i; k++) {
+            const e = events[k];
+            const news = i >= replied;
+            const say = text => news && S.news.push(text);
+            // สถานะที่ "ขอใหม่" รวมผลของเหตุการณ์ก่อนหน้าไว้แล้ว จึงไม่บวกค่าซ้ำ
+            const counted = (messages[i].statusTs ?? 0) >= e.ts;
+            const set = (key, value) => { if (!counted) S.over[key] = value; };
+            if (APPLY[e.t]?.(S, e, cfg, say, set)) {
+                S.events += 1;
+                if (e.id) S.applied.add(e.id);
+            }
+        }
+    }
+    return S;
+}
+
+// ---------- อาชีพ ----------
+
+export function aptitude(owned, cfg) {
+    return Object.fromEntries(APTS.map(k => [k, (cfg.aptBase[k] ?? 1) + (cfg.apt[k] ?? []).filter(n => owned.has(n)).length]));
+}
+export function jobCheck(job, owned, apt) {
+    const anyOk = !job.any || job.any.some(n => owned.has(n));
+    const lack = (job.all ?? []).filter(n => !owned.has(n));
+    const aptOk = !job.apt || apt[job.apt[0]] >= job.apt[1];
+    const alt = !!job.orApt && apt[job.orApt[0]] >= job.orApt[1];
+    const ok = (anyOk && !lack.length && aptOk) || alt;
+    if (ok) {
+        const by = [...(job.all ?? []), ...(job.any ?? []).filter(n => owned.has(n)).slice(0, 1)];
+        const free = !job.any && !job.all && !job.apt && !job.orApt;
+        return { ok, why: free ? 'เลือกได้เสมอ' : `ปลดด้วย ${by.join(', ') || `${job.orApt[0]} ${job.orApt[1]}`}` };
+    }
+    if (!anyOk) lack.push(job.orApt || job.any.length > 2 ? job.need : job.any.join('/'));
+    if (!aptOk) lack.push(`${job.apt[0]} ${job.apt[1]}`);
+    return { ok, why: `ขาด ${lack.join(', ')}` };
+}
+
+// ---------- ข้อมูลสำหรับหน้าจอ ----------
+
+export function skillInfo(name, cfg) {
+    return cfg.skills[name] ?? cfg.recipes.find(r => r.name === name)?.info
+        ?? ['สกิลใหม่', 'สกิลที่เพิ่งค้นพบ ดูรายละเอียดจากเนื้อเรื่อง', '? MP'];
+}
+export const monsterSkills = cfg => new Set(cfg.monsters.flatMap(m => [m[2], m[3]]));
+
+export function viewOf(S, messages, cfg) {
+    const d = S.fields;
+    const special = new Set([...monsterSkills(cfg), ...cfg.recipes.map(r => r.name)]);
+    // สกิลเนื้อเรื่องที่บอทเพิ่มเองแสดงได้ แต่สกิลมอนต้องมาจากช่วงชิงเท่านั้น
+    const extras = parseSkills(d.skills).filter(([n]) => !S.skills.has(n) && !S.removed.has(n) && !special.has(n));
+    const skills = [...S.skills, ...extras].map(([name, lv]) => ({ name, lv, info: skillInfo(name, cfg), fresh: S.fresh.has(name) }));
+    const owned = new Map(skills.map(s => [s.name, s.lv]));
+    const lv = curLv(S);
+    const live = S.statusAt >= 0 && messages.slice(S.statusAt + 1).every(m => m.isSystem || m.isNarrator);
+    const prey = S.prey.filter(p => p.skills.length);
+    const hunted = messages[S.statusAt]?.hunt?.done ?? null;
+    const v = {
+        started: S.started, statusAt: S.statusAt, full: cfg.full,
+        missing: S.started && lastBot(messages) > S.statusAt,
+        live, prey: live ? prey : [], hunted, canHunt: live && prey.length > 0 && !hunted,
+        loc: d.loc || '-', time: d.time || '-', mode: d.mode || 'ปกติ', rust: num(d.rust, 0), cores: num(d.cores, 0),
+        mood: d.mood || '-', dice: has(d.dice) ? d.dice : '', notice: has(d.notice) ? d.notice : '', quest: has(d.quest) ? d.quest : '',
+        choices: String(d.choices ?? '').split(/[|｜]/).map(x => x.trim()).filter(has),
+        lv, stage: Math.max(0, cfg.stages.filter(s => lv >= s[0]).length - 1),
+        exp: [S.over.exp ?? pair(d.exp, 0)[0], pair(d.exp, lv * 100)[1] || lv * 100],
+        hp: [curOf(S, cfg, 'hp'), maxOf(S, cfg, 'hp')], mp: [curOf(S, cfg, 'mp'), maxOf(S, cfg, 'mp')],
+        bond: S.over.bond ?? num(d.bond, 0), franLv: franLv(S),
+        sp: S.sp, skills, odds: cfg.odds[Math.min(10, owned.get(HUNTING) ?? 1)],
+        gold: S.gold, potions: S.potions, rank: S.rank, rankProg: S.rankProg,
+    };
+    if (!cfg.full) return v;
+
+    v.job = jobOf(S, cfg);
+    v.apt = aptitude(owned, cfg);
+    v.jobs = cfg.jobs.map(j => ({ ...j, ...jobCheck(j, owned, v.apt), current: j.id === S.job }));
+    v.quests = cfg.quests.map(q => {
+        const active = S.quests.has(q.id), have = active || q.item ? questProgress(S, q) : 0;
+        const rank = RANKS.indexOf(q.rank);
+        return { ...q, active, have, ready: active && have >= q.n, locked: rank > S.rank, hidden: !active && rank > S.rank + 1, times: S.done.get(q.id) ?? 0, order: rank };
+    });
+    v.activeCount = S.quests.size;
+    const needed = new Map();
+    for (const q of v.quests) if (q.active && q.item) needed.set(q.item, (needed.get(q.item) ?? 0) + q.n);
+    v.items = [...S.items].filter(([, n]) => n > 0).map(([name, qty]) => ({
+        name, qty, price: priceOf(cfg, name), need: needed.get(name) ?? 0, free: Math.max(0, qty - (needed.get(name) ?? 0)),
+    }));
+    v.recipes = cfg.recipes.map(r => {
+        const owns = owned.has(r.name);
+        const missing = r.from.filter(n => !owned.has(n));
+        const low = r.from.filter(n => owned.has(n) && owned.get(n) < cfg.fusion.minLv);
+        return {
+            ...r, owns, from: r.from, lvs: r.from.map(n => owned.get(n) ?? 0),
+            hidden: !!r.secret && !owns && missing.length > 0,
+            state: owns ? 'มีแล้ว' : missing.length ? `ขาด ${missing.join(', ')}` : low.length ? `${low[0]} Lv ${owned.get(low[0])} (ต้อง ${cfg.fusion.minLv})` : 'พร้อม',
+            ready: !owns && !missing.length && !low.length,
+        };
+    });
+    return v;
+}
+
+// ---------- ช่วงชิง ----------
+
+export function rollHunt(v, rng = Math.random) {
+    if (!v.canHunt) return null;
+    const owned = new Map(v.skills.map(s => [s.name, s.lv]));
+    const log = [], rows = [], lines = [];
+    for (const p of v.prey) {
+        const got = [], missed = [];
+        for (const [name, top] of p.skills) {
+            const die = Math.min(100, Math.floor(rng() / 0.01) + 1), ok = die <= v.odds, own = owned.get(name) ?? 0;
+            const next = Math.max(own ? Math.min(10, own + 1) : 1, top);
+            rows.push([`${v.prey.length > 1 ? `${p.name}: ` : ''}${name} · ทอยได้ ${die} (ต้อง ${v.odds} ลงมา) ${ok ? `✓ ได้ Lv.${next}` : '✗ พลาด'}`, ok]);
+            if (ok) {
+                owned.set(name, next);
+                log.push({ name, lv: next });
+                got.push(`${name} Lv.${next} (ทอย ${die})`);
+            } else missed.push(`${name} (ทอย ${die})`);
+        }
+        lines.push(`ช่วงชิงจาก${p.name} โอกาส ${v.odds}% : ${got.length ? `สำเร็จ ได้ ${got.join(', ')}` : 'ล้มเหลว ไม่ได้สกิลใหม่'}${missed.length ? `, พลาด ${missed.join(', ')}` : ''}`);
+    }
+    return { log, done: { rows }, lines, ts: Date.now() };
+}
+
+// ---------- ข้อความที่แทรกใน prompt ----------
+
+export function promptText(S, messages, cfg, { reminder = true } = {}) {
+    if (!S.started) return '';
+    const v = viewOf(S, messages, cfg);
+    const skills = `skills: ${v.skills.map(s => `${s.name}:${s.lv}`).join(', ')}`;
+    const head = '[ระบบดาบ: ข้อมูลยืนยันแล้ว ใช้ค่านี้ในเนื้อเรื่องและบล็อกสถานะ ห้ามคัดลอกข้อความในวงเล็บนี้ลงเนื้อเรื่อง]';
+    const news = S.news.length ? `【ผู้ประกาศ】 ${S.news.join(' / ')}` : '';
+    const changed = Object.keys(S.over).filter(k => ['hp', 'mp', 'lv', 'exp', 'bond'].includes(k)).map(k => {
+        const value = k === 'hp' || k === 'mp' ? v[k].join('/') : k === 'exp' ? v.exp.join('/') : v[k];
+        return `${k}: ${value}`;
+    });
+    if (!cfg.full) {
+        return S.events || S.news.length ? [head, news, skills, `sp: ${v.sp}`, ...changed].filter(Boolean).join('\n') : '';
+    }
+    const active = v.quests.filter(q => q.active);
+    const prey = S.prey.length && S.statusAt === lastBot(messages);
+    return [
+        head, news, skills, `sp: ${v.sp}`,
+        `HP ฟรานสูงสุด ${v.hp[1]} · MP ดาบสูงสุด ${v.mp[1]}`,
+        changed.length ? `ค่าปัจจุบันที่ระบบปรับแล้ว: ${changed.join(', ')}` : '',
+        v.job ? `อาชีพฟราน: ${v.job.name} (ผลตอนต่อสู้: ${v.job.bonus})` : 'ฟรานยังไม่ได้ลงทะเบียนกิลด์ จึงยังไม่มีอาชีพและแรงก์',
+        `เงินที่มี: ${money(v.gold)}${v.job ? ` · แรงก์กิลด์ ${RANKS[v.rank]}` : ''}${v.potions ? ` · ${cfg.potion.name} ${v.potions} ขวด` : ''}`,
+        active.length ? `เควสต์กิลด์ที่รับไว้: ${active.map(q => `${q.name} (${q.have}/${q.n}${q.ready ? ' ครบแล้ว รอส่ง' : ''})`).join(', ')}` : '',
+        prey && reminder ? 'มอนใน prey ของตาก่อนถูกนับแล้ว ตานี้ใส่ prey เฉพาะมอนที่เพิ่งตายใหม่ ถ้าไม่มีให้เว้นว่าง' : '',
+    ].filter(Boolean).join('\n');
+}

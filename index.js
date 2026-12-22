@@ -1,15 +1,23 @@
-// แชทเฮดสถานะดาบ: อ่านบล็อก <sword_status> จากแชต แสดงในหน้าต่างลอย และส่งผลช่วงชิงให้บอทผ่าน prompt
-import { runPanel } from './panel.js';
+// แชทเฮดสถานะดาบ: อ่านบล็อก <sword_status> จากแชต แสดงในหน้าต่างลอย คิดระบบเกม และส่งค่าที่ยืนยันให้บอทผ่าน prompt
+import { makeCfg, compute, viewOf, promptText, rollHunt, statusBlock, parseFields, lastBot, clean, has } from './engine.js';
+import { renderPanel } from './panel.js';
 import { runForm } from './form.js';
-import { PANEL_HTML, PANEL_CSS, FORM_CSS } from './assets.js';
+import { SWORD_SVG, PANEL_CSS, FORM_CSS } from './assets.js';
 
 const KEY = 'sword_hud';
+const IDS = 'sword_hud_ids';
 const STATUS = /<sword_status>([\s\S]*?)<\/sword_status>/i;
+const STATUS_ANY = /(?:```[a-z]*\s*)?<sword_status>[\s\S]*?(?:<\/sword_status>(?:\s*```)?|$)/gi;
 const START = /<sword_start\s*\/?>/i;
+const ASK = '[ระบบดาบ] ข้อความล่าสุดไม่มีบล็อกสถานะที่ใช้ได้ ตอบกลับด้วยบล็อก <sword_status> ... </sword_status> ตามรูปแบบที่กำหนดเพียงอย่างเดียว คำนวณจากค่าล่าสุดและเหตุการณ์ในข้อความล่าสุด ห้ามเขียนเนื้อเรื่องหรือคำอธิบายอื่น';
 const SIZE = 58;
 const ctx = () => SillyTavern.getContext();
+const icon = path => `<svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${path}</svg>`;
 
-let head, win, trash, root, drag = null, unseen = false, shown = '';
+let head, win, trash, root, drag = null, unseen = false, seen = '', painted = '';
+const ui = { tab: 0, screen: null, open: '', dex: false, pick: null, draft: null, msg: '', spinning: false };
+// SillyTavern ตั้ง data-generating ที่ body ระหว่างรอคำตอบ
+const busy = { get generating() { return document.body.dataset.generating === 'true'; }, requesting: false };
 
 function settings() {
     const all = ctx().extensionSettings;
@@ -23,89 +31,143 @@ function card() {
 const cardCfg = () => card()?.data?.extensions?.[KEY] ?? null;
 const isSwordChat = () => !!card() && (!!cardCfg() || ctx().chat.some(m => STATUS.test(m.mes) || START.test(m.mes)));
 
-// ข้อมูลเกมของแต่ละข้อความ เก็บแยกตาม swipe และถูกบันทึกไปพร้อมไฟล์แชต
+// ---------- ข้อมูลในไฟล์แชต ----------
+
+// ผลช่วงชิงผูกกับคำตอบแต่ละ swipe ส่วนเหตุการณ์อื่นอยู่ใน journal ของแชต
 const swipeKey = m => String(m?.swipe_id ?? 0);
 const readData = m => m?.[KEY]?.[swipeKey(m)] ?? {};
 function writeData(m, vars) {
     m[KEY] ??= {};
     m[KEY][swipeKey(m)] = { ...readData(m), ...structuredClone(vars) };
 }
+const journal = () => ctx().chatMetadata[KEY]?.journal ?? [];
+const persist = () => ctx().saveChat();
+const adapt = m => ({
+    isUser: !!m.is_user, isSystem: !!m.is_system, isNarrator: m.extra?.type === 'narrator', mes: m.mes ?? '',
+    hunt: readData(m).sword_hunt ?? null, statusTs: readData(m).status_ts ?? 0, anchors: m[IDS] ?? [],
+});
 
-function latestStatus(upTo = ctx().chat.length - 1) {
-    for (let i = upTo; i >= 0; i--) {
-        const m = ctx().chat[i];
-        const found = m && !m.is_user && m.mes.match(STATUS);
-        if (found) return { id: i, raw: found[1].trim() };
-    }
-    return null;
+function snapshot(upTo) {
+    const messages = ctx().chat.map(adapt), cfg = makeCfg(cardCfg());
+    return { messages, cfg, S: compute({ messages, journal: journal(), cfg, upTo: upTo ?? messages.length - 1 }) };
 }
-const field = (raw, key) => raw.replaceAll('*', '').match(new RegExp(`^[\\s-]*${key}\\s*[:：](.*)$`, 'mi'))?.[1].trim() ?? '';
+function view() {
+    const s = snapshot();
+    return { ...s, v: viewOf(s.S, s.messages, s.cfg) };
+}
+const isForm = v => !v.started && ctx().chat.length === 1 && START.test(ctx().chat[0].mes);
 
-// รวมสกิลที่ล่าได้และแต้มที่ใช้ไปจากทุกข้อความ แล้วฉีดเข้า prompt บอทจึงรู้โดยไม่ต้องมีข้อความในแชต
-function inject(upTo = ctx().chat.length - 1) {
+// SillyTavern เรียกก่อนประกอบ prompt ทุกครั้ง ตอน swipe ข้อความที่กำลังถูกแทนยังอยู่ในแชต จึงข้ามไป
+function inject(upTo) {
     let text = '';
-    const status = isSwordChat() ? latestStatus(upTo) : null;
-    if (status) {
-        const skills = new Map();
-        for (const part of field(status.raw, 'skills').split(/[,，、]/)) {
-            const [name, lv] = part.split(/[:：]/);
-            if (name.trim()) skills.set(name.trim(), parseInt(lv) || 1);
-        }
-        let upgrade = null, events = 0, news = [];
-        for (let i = 0; i <= upTo; i++) {
-            const hunt = readData(ctx().chat[i]).sword_hunt;
-            for (const ev of hunt?.log ?? []) {
-                skills.set(ev.name, Math.max(skills.get(ev.name) ?? 0, ev.lv));
-                if (ev.up) upgrade = ev;
-                events++;
-            }
-            if (i === status.id) news = hunt?.lines ?? [];
-        }
-        // ประกาศผลครั้งเดียว: ถ้าบอทตอบหลังสถานะนั้นแล้ว ไม่ต้องประกาศซ้ำ
-        if (ctx().chat.slice(status.id + 1, upTo + 1).some(m => !m.is_user && !m.is_system)) news = [];
-        if (events || news.length) {
-            const lv = parseInt(field(status.raw, 'lv')) || 1;
-            const sp = upgrade ? upgrade.left + Math.max(0, lv - upgrade.at) : parseInt(field(status.raw, 'sp')) || 0;
-            text = ['[ระบบดาบ: ข้อมูลยืนยันแล้ว ใช้ค่านี้ในบล็อกสถานะ ห้ามคัดลอกข้อความในวงเล็บนี้ลงเนื้อเรื่อง]',
-                news.length ? `【ผู้ประกาศ】 ${news.join(' / ')}` : '',
-                `skills: ${[...skills].map(([n, l]) => `${n}:${l}`).join(', ')}`,
-                `sp: ${sp}`].filter(Boolean).join('\n');
-        }
+    if (isSwordChat() && upTo >= 0) {
+        const { messages, cfg, S } = snapshot(upTo);
+        text = promptText(S, messages.slice(0, upTo + 1), cfg, { reminder: !busy.requesting });
     }
     // position 1 = แทรกในแชต, depth 0, role 0 = system
     ctx().setExtensionPrompt(KEY, text, 1, 0, false, 0);
 }
+globalThis.swordHudInterceptor = async (_chat, _size, _abort, type) => {
+    inject(ctx().chat.length - (type === 'swipe' ? 2 : 1));
+};
 
-function panelApi(me) {
-    return {
-        cfg: cardCfg() ?? {},
-        getCurrentMessageId: () => me,
-        getLastMessageId: () => ctx().chat.length - 1,
-        getChatMessages: range => {
-            const [from, to = from] = String(range).split('-').map(Number);
-            return ctx().chat.slice(from, to + 1).map((m, i) => ({
-                message_id: from + i,
-                message: m.mes,
-                role: m.is_user ? 'user' : (m.is_system || m.extra?.type === 'narrator') ? 'system' : 'assistant',
-                data: readData(m),
-            }));
-        },
-        getVariables: ({ message_id }) => readData(ctx().chat[message_id]),
-        insertOrAssignVariables: (vars, { message_id }) => {
-            const m = ctx().chat[message_id];
-            if (!m) return;
-            writeData(m, vars);
-            ctx().saveChat();
-            badge();
-        },
-        setChatMessages: async () => {},
-        triggerSlash: async command => {
-            if (command.startsWith('/sys ')) return;   // ผลส่งให้บอทผ่าน inject() แทนข้อความในแชต
-            if (command.startsWith('/setinput ')) closeWin();
-            await ctx().executeSlashCommandsWithOptions(command);
-        },
-    };
-}
+// ---------- ปุ่มในหน้าต่าง ----------
+
+const act = {
+    // เหตุการณ์ของผู้เล่น: บันทึกเฉพาะเมื่อกติกายอมให้มีผล
+    run(fields, done, after) {
+        const chat = ctx().chat, at = chat.length - 1;
+        if (at < 0) return false;
+        const meta = ctx().chatMetadata;
+        meta[KEY] ??= { journal: [] };
+        const event = { id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`, at, ts: Date.now(), ...fields };
+        meta[KEY].journal.push(event);
+        if (!snapshot().S.applied.has(event.id)) {
+            meta[KEY].journal.pop();
+            ui.msg = 'ทำไม่ได้ในตอนนี้';
+            paint();
+            return false;
+        }
+        (chat[at][IDS] ??= []).push(event.id);
+        persist();
+        Object.assign(ui, { draft: null, pick: null, msg: done ?? '' }, after);
+        paint();
+        if (after && 'screen' in after) win.querySelector('.sword-hud-body').scrollTop = 0;
+        badge();
+        return true;
+    },
+    hunt() {
+        const { v } = view();
+        const result = rollHunt(v);
+        if (!result) {
+            toastr.info('ช้าไป ซากของเป้าหมายสลายไปแล้ว');
+            paint();
+            return false;
+        }
+        const m = ctx().chat[v.statusAt];
+        const old = readData(m).sword_hunt;
+        writeData(m, { sword_hunt: { ...result, log: [...(old?.log ?? []), ...result.log], lines: [...(old?.lines ?? []), ...result.lines] } });
+        persist();
+        badge();
+        return true;
+    },
+    setInput(text) {
+        const box = document.getElementById('send_textarea');
+        box.value = clean(text);
+        box.dispatchEvent(new Event('input', { bubbles: true }));
+        closeWin();
+    },
+    tab(i) {
+        Object.assign(ui, { tab: i, msg: '' });
+        paint();
+    },
+    set(patch) {
+        Object.assign(ui, { msg: '' }, patch);
+        paint();
+    },
+    screen(name) {
+        Object.assign(ui, { screen: name, pick: null, draft: null, msg: '' });
+        paint();
+        win.querySelector('.sword-hud-body').scrollTop = 0;
+    },
+    update() {
+        painted = '';
+        paint();
+        badge();
+    },
+    async refreshStatus() {
+        const c = ctx();
+        if (busy.generating || busy.requesting) return toastr.info('รอให้บอทตอบเสร็จก่อน');
+        const i = lastBot(c.chat.map(adapt)), m = c.chat[i];
+        if (!m || START.test(m.mes)) return toastr.info('ยังไม่มีคำตอบของบอทให้ขอสถานะ');
+        const chatId = c.getCurrentChatId(), swipe = swipeKey(m);
+        busy.requesting = true;
+        ui.msg = '';
+        paint();
+        try {
+            const reply = String(await c.generateQuietPrompt({ quietPrompt: ASK }));
+            let block = statusBlock(reply)
+                ?? (/^\s*\**lv\**\s*[:：]/mi.test(reply) ? reply.replace(/```[a-z]*|<\/?sword_status>/gi, '') : null);
+            if (block === null) throw new Error('บอทไม่ได้ส่งบล็อกสถานะกลับมา');
+            // เปลี่ยนแชตหรือ swipe ระหว่างรอ: ทิ้งคำตอบ
+            if (ctx().getCurrentChatId() !== chatId || ctx().chat[i] !== m || swipeKey(m) !== swipe) return;
+            // การล้มมอนในข้อความนี้เกิดขึ้นแล้ว ถ้าบล็อกใหม่ไม่มี prey ให้คงของเดิมไว้
+            const oldPrey = parseFields(statusBlock(m.mes)).prey;
+            if (has(oldPrey) && !has(parseFields(block).prey)) block = `${block.trim()}\nprey: ${oldPrey}`;
+            m.mes = `${m.mes.replace(STATUS_ANY, '').trimEnd()}\n\n<sword_status>\n${block.trim()}\n</sword_status>`;
+            if (m.swipes) m.swipes[m.swipe_id ?? 0] = m.mes;
+            writeData(m, { status_ts: Date.now() });
+            c.updateMessageBlock(i, m);
+            await persist();
+            ui.msg = 'ได้สถานะใหม่แล้ว';
+        } catch (error) {
+            toastr.error(error.message, 'ขอสถานะใหม่ไม่สำเร็จ');
+        } finally {
+            busy.requesting = false;
+            refresh();
+        }
+    },
+};
 const formApi = {
     getLastMessageId: () => ctx().chat.length - 1,
     triggerSlash: async command => {
@@ -114,41 +176,50 @@ const formApi = {
     },
 };
 
-function drawFace(lv) {
-    const box = document.createElement('template');
-    box.innerHTML = PANEL_HTML;
-    const svg = box.content.querySelector('svg.sw');
-    const stages = cardCfg()?.stages ?? [[1], [10], [25], [50]];
-    const stage = Math.max(0, stages.filter(s => lv >= s[0]).length - 1);
-    svg.removeAttribute('class');
-    svg.querySelector(`#s${Math.min(3, stage)}`)?.classList.add('on');
-    head.querySelector('.sword-hud-face').replaceChildren(svg);
-}
+// ---------- วาด ----------
 
-function render(status, form) {
-    if (status) {
-        const open = root.getElementById('full')?.classList.contains('on');
-        const tab = open ? root.querySelector('nav button.on')?.dataset.p : null;
-        root.innerHTML = `<style>${PANEL_CSS}</style>${PANEL_HTML}`;
-        root.getElementById('raw').textContent = status.raw;
-        runPanel(root, panelApi(status.id));
-        if (tab) {
-            root.getElementById('tg').click();
-            root.querySelector(`nav button[data-p="${tab}"]`)?.click();
-        }
-    } else if (form) {
+function paintOther(form) {
+    const key = form ? 'form' : `wait:${lastBot(ctx().chat.map(adapt))}:${busy.requesting}:${busy.generating}`;
+    if (painted === key) return;
+    painted = key;
+    if (form) {
         root.innerHTML = `<style>${FORM_CSS}</style><div class="w"></div>`;
         runForm(root, formApi, cardCfg() ?? {});
-    } else {
-        root.innerHTML = '<div style="padding:18px;text-align:center;color:#e8e2d4;background:#14141a">รอบอทส่งสถานะแรก…</div>';
+        return;
+    }
+    root.innerHTML = `<style>${PANEL_CSS}</style><div class="w"><div class="page"><div class="muted"></div></div></div>`;
+    const late = lastBot(ctx().chat.map(adapt)) > 0 && !busy.generating;
+    root.querySelector('.muted').textContent = busy.requesting ? 'กำลังขอสถานะจากบอท...' : late ? 'บอทไม่ได้ส่งสถานะมา' : 'รอบอทส่งสถานะแรก...';
+    if (late && !busy.requesting) {
+        const ask = document.createElement('button');
+        Object.assign(ask, { type: 'button', className: 'main-btn', textContent: 'ขอสถานะ', onclick: act.refreshStatus });
+        root.querySelector('.page').append(ask);
     }
 }
+function paint(known) {
+    if (!isSwordChat()) return;
+    const { v, cfg } = known ?? view();
+    win.querySelector('.sword-hud-edit').hidden = !v.started;
+    win.querySelector('.sword-hud-refresh').hidden = isForm(v) || !ctx().chat.length;
+    if (!v.started) return paintOther(isForm(v));
+    const key = JSON.stringify([v, cfg.version, busy.generating, busy.requesting, ui]);
+    if (painted === key) return;
+    const fresh = !painted.startsWith('{');
+    painted = key;
+    renderPanel(root, { v, cfg, ui, act, busy });
+    if (fresh) toTop();
+}
 
-function badge() {
-    const status = latestStatus();
+function drawFace(stage) {
+    const face = head.querySelector('.sword-hud-face');
+    face.innerHTML = SWORD_SVG;
+    face.querySelector(`#s${Math.min(3, stage)}`)?.classList.add('on');
+}
+
+function badge(known) {
+    const v = known ?? view().v;
     let text = '';
-    if (status && status.id === ctx().chat.length - 1
-        && /\|/.test(field(status.raw, 'prey')) && !readData(ctx().chat[status.id]).sword_hunt?.done) text = '!';
+    if (v.canHunt) text = '!';
     else if (unseen && win.hidden) text = '•';
     head.querySelector('.sword-hud-badge').textContent = text;
 }
@@ -158,22 +229,26 @@ function refresh() {
     head.hidden = !active || settings().hidden;
     if (!active) {
         win.hidden = true;
-        shown = '';
+        seen = painted = '';
         return;
     }
-    const status = latestStatus();
-    const form = !status && ctx().chat.length === 1 && START.test(ctx().chat[0].mes);
-    const key = status ? `${status.id}:${swipeKey(ctx().chat[status.id])}:${status.raw}` : form ? 'form' : 'wait';
-    if (key !== shown) {
-        render(status, form);
-        drawFace(status ? parseInt(field(status.raw, 'lv')) || 1 : 1);
-        if (status && shown && win.hidden) unseen = true;
+    const current = view(), v = current.v;
+    const form = isForm(v);
+    const m = ctx().chat[v.statusAt];
+    const key = v.started ? `${v.statusAt}:${swipeKey(m)}:${statusBlock(m.mes)}` : form ? 'form' : 'wait';
+    if (key !== seen) {
+        if (v.started && seen && win.hidden) unseen = true;
+        if (seen && !busy.requesting && ui.msg !== 'ได้สถานะใหม่แล้ว') ui.msg = '';
+        seen = key;
+        paint(current);
         if (form && !settings().hidden) openWin();
-        shown = key;
-    }
-    badge();
+    } else paint(current);
+    drawFace(v.stage ?? 0);
+    badge(v);
     place();
 }
+
+// ---------- แชทเฮด ----------
 
 function bounds() {
     const top = document.getElementById('top-bar')?.getBoundingClientRect().bottom ?? 0;
@@ -193,8 +268,12 @@ function place() {
         win.style.maxHeight = `${Math.max(160, b.bottom - b.top - SIZE - 8)}px`;
     }
 }
+function toTop() {
+    win.querySelector('.sword-hud-body').scrollTop = 0;
+}
 function openWin() {
     win.hidden = false;
+    toTop();
     unseen = false;
     badge();
     place();
@@ -220,13 +299,19 @@ function build() {
     win = document.createElement('div');
     win.id = 'sword-hud-win';
     win.hidden = true;
-    win.innerHTML = '<div class="sword-hud-bar"><span>สถานะดาบ</span><button type="button" class="sword-hud-close">✕</button></div><div class="sword-hud-body"></div>';
+    win.innerHTML = '<div class="sword-hud-bar"><span>สถานะดาบ</span>'
+        + `<button type="button" class="sword-hud-btn sword-hud-refresh" title="ขอสถานะใหม่" aria-label="ขอสถานะใหม่">${icon('<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/>')}</button>`
+        + `<button type="button" class="sword-hud-btn sword-hud-edit" title="แก้ค่า" aria-label="แก้ค่า">${icon('<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/>')}</button>`
+        + `<button type="button" class="sword-hud-btn sword-hud-close" title="ปิด" aria-label="ปิดหน้าต่าง">${icon('<path d="M6 6l12 12M18 6L6 18"/>')}</button>`
+        + '</div><div class="sword-hud-body"></div>';
     trash = document.createElement('div');
     trash.id = 'sword-hud-trash';
     trash.textContent = '✕';
     document.body.append(win, head, trash);
     root = win.querySelector('.sword-hud-body').attachShadow({ mode: 'open' });
     win.querySelector('.sword-hud-close').addEventListener('click', closeWin);
+    win.querySelector('.sword-hud-refresh').addEventListener('click', act.refreshStatus);
+    win.querySelector('.sword-hud-edit').addEventListener('click', () => act.screen(ui.screen === 'edit' ? null : 'edit'));
     // ไม่ให้ SillyTavern ตีความการแตะในหน้าต่างว่าเป็นการแตะนอกเมนู
     for (const el of [head, win]) el.addEventListener('click', e => e.stopPropagation());
 
@@ -289,25 +374,40 @@ function build() {
     document.getElementById('extensionsMenu')?.append(item);
 }
 
-// SillyTavern เรียกก่อนประกอบ prompt ทุกครั้ง ตอน swipe ข้อความที่กำลังถูกแทนยังอยู่ในแชต จึงข้ามไป
-globalThis.swordHudInterceptor = async (_chat, _size, _abort, type) => {
-    inject(ctx().chat.length - (type === 'swipe' ? 2 : 1));
-};
-
 function init() {
     build();
     const { eventSource, eventTypes } = ctx();
     const later = () => setTimeout(refresh, 50);
-    eventSource.on(eventTypes.CHAT_CHANGED, () => { unseen = false; shown = ''; win.hidden = true; later(); });
-    for (const name of ['MESSAGE_SENT', 'MESSAGE_RECEIVED', 'MESSAGE_SWIPED', 'MESSAGE_DELETED', 'MESSAGE_EDITED', 'MESSAGE_UPDATED', 'GENERATION_ENDED', 'GENERATION_STOPPED']) {
+    eventSource.on(eventTypes.CHAT_CHANGED, () => {
+        unseen = false;
+        seen = painted = '';
+        win.hidden = true;
+        Object.assign(ui, { tab: 0, screen: null, open: '', pick: null, draft: null, msg: '' });
+        later();
+    });
+    for (const name of ['GENERATION_STARTED', 'GENERATION_ENDED', 'GENERATION_STOPPED', 'MESSAGE_RECEIVED',
+        'MESSAGE_SWIPED', 'MESSAGE_DELETED', 'MESSAGE_EDITED', 'MESSAGE_UPDATED']) {
         eventSource.on(eventTypes[name], later);
     }
+    eventSource.on(eventTypes.MESSAGE_SENT, index => {
+        // ส่งข้อความใหม่หลังย้อนแชต: เหตุการณ์ของช่วงที่ถูกลบไปแล้วทิ้งได้
+        const meta = ctx().chatMetadata[KEY];
+        if (meta) {
+            const anchored = new Set(ctx().chat.flatMap(m => m[IDS] ?? []));
+            const keep = meta.journal.filter(e => anchored.has(e.id) || e.at < index);
+            if (keep.length !== meta.journal.length) {
+                meta.journal = keep;
+                persist();
+            }
+        }
+        later();
+    });
     eventSource.on(eventTypes.MESSAGE_SWIPE_DELETED, ({ messageId, swipeId }) => {
         const m = ctx().chat[messageId];
         if (m?.[KEY]) {
             m[KEY] = Object.fromEntries(Object.entries(m[KEY]).filter(([k]) => Number(k) !== swipeId)
                 .map(([k, v]) => [Number(k) > swipeId ? Number(k) - 1 : Number(k), v]));
-            ctx().saveChat();
+            persist();
         }
         later();
     });
