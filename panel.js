@@ -62,6 +62,7 @@ function mainScreen(w, ctx) {
     if (v.notice) w.append(div('nt', `【ระบบ】 ${v.notice}`));
     if (v.dice) w.append(div('dc', `🎲 เต๋าชะตา: ${v.dice}`));
     if (v.prey.length) w.append(huntBox(ctx));
+    if (v.lockedPrey?.length) w.append(div('nt', `🔒 ${v.lockedPrey.join(', ')}: ชิงสกิลได้เฉพาะตัวที่ล้มตอนถือเควสต์ใบประกาศหายาก`));
     w.append(div('bars', bar('HP ฟราน', v.hp[0], v.hp[1], '#e0656f'), bar('MP ดาบ', v.mp[0], v.mp[1], '#5aaefc')));
     if (cfg.full) w.append(jobCard(ctx));
 
@@ -216,18 +217,20 @@ function tabGuild(s, { v, cfg, act }) {
         v.rank >= 2 && v.rank < top && div('muted', `นับเฉพาะเควสต์แรงก์ ${RANKS[v.rank - 1]} ขึ้นไป`)));
 
     s.append(div('title', `กระดานเควสต์ (รับอยู่ ${v.activeCount}/${cfg.maxQuests})`));
+    if (v.rareWaiting) s.append(h('div', { class: 'muted', id: 'rare-hint' }, `ใบประกาศหายากยังไม่ขึ้นกระดาน ส่งเควสต์แต่ละครั้งมีโอกาส ${Math.round(cfg.rareChance * 100)}%`));
     const weight = q => q.active ? (q.ready ? 0 : 1) : q.locked ? 3 : 2;
     const board = v.quests.filter(q => !q.hidden).sort((a, b) => weight(a) - weight(b) || b.order - a.order);
     for (const q of board) {
         const progress = q.active ? ` · ${q.kill ? 'ล้มแล้ว' : 'มีแล้ว'} ${q.have}/${q.n}` : '';
         const info = `แรงก์ ${q.rank} · รางวัล ${money(q.gold)}${progress}${q.times ? ` · ส่งแล้ว ${q.times} ครั้ง` : ''}`;
         let side;
-        if (q.ready) side = button('alt-btn', 'ส่งงาน', () => act.run({ t: 'turnin', quest: q.id }, `ส่งเควสต์แล้ว ได้ ${money(q.gold)}`));
+        if (q.ready) side = button('alt-btn', 'ส่งงาน', () => act.run({ t: 'turnin', quest: q.id, roll: Math.random() }, `ส่งเควสต์แล้ว ได้ ${money(q.gold)}`));
         else if (q.active) {
             side = div('side', div('ok-text', 'กำลังทำ'), button('link', 'ยกเลิก', () => act.run({ t: 'abandon', quest: q.id }, 'ยกเลิกเควสต์แล้ว')));
         } else if (q.locked) side = div('side no-text', `ต้องแรงก์ ${q.rank}`);
         else side = button('alt-btn', 'รับ', () => act.run({ t: 'accept', quest: q.id }, 'รับเควสต์แล้ว'), v.activeCount >= cfg.maxQuests);
-        s.append(div(q.active ? 'item hl' : q.locked ? 'item lock' : 'item', div('grow', h('b', null, q.name), h('span', { class: 'muted' }, info)), side));
+        const title = h('b', null, q.name, q.rare && h('span', { class: 'rare' }, 'หายาก'));
+        s.append(div(q.active ? 'item hl' : q.locked ? 'item lock' : 'item', div('grow', title, h('span', { class: 'muted' }, info)), side));
     }
     s.append(button('wide', `เปลี่ยนอาชีพ (${money(cfg.jobFee)})`, () => act.screen('job')),
         div('muted', 'รับเควสต์แล้วบอทจะใส่เข้าเนื้อเรื่องในตาถัดไป ส่งงานได้เมื่อครบ เงินและแรงก์ตัวเสริมคิดให้เอง'));
@@ -247,10 +250,14 @@ function jobScreen(w, { v, cfg, ui, act }) {
         fill.style.cssText = `width:${v.apt[k] * 100 / scale}%;background:${APT_COLORS[i]}`;
         return div('', h('span', null, k), div('tr', fill), h('span', null, String(v.apt[k])));
     }));
-    const card = j => h('button', {
-        type: 'button', class: j.current ? 'pick locked' : picked?.id === j.id ? 'pick sel' : j.ok ? 'pick' : 'pick locked',
-        'data-job': j.id, disabled: !j.ok || j.current, onclick: () => act.set({ pick: j.id }),
-    }, div('row', h('b', null, j.name), h('span', { class: j.ok ? 'ok-text' : 'no-text' }, j.current ? 'อาชีพปัจจุบัน' : j.why)), div('', j.bonus));
+    const card = j => {
+        const veiled = j.secret && !j.ok && !j.current;
+        return h('button', {
+            type: 'button', class: j.current ? 'pick locked' : picked?.id === j.id ? 'pick sel' : j.ok ? 'pick' : 'pick locked',
+            'data-job': j.id, disabled: !j.ok || j.current, onclick: () => act.set({ pick: j.id }),
+        }, div('row', h('b', null, veiled ? '???' : j.name), h('span', { class: j.ok ? 'ok-text' : 'no-text' }, j.current ? 'อาชีพปัจจุบัน' : veiled ? 'อาชีพลับ' : j.why)),
+            div('', veiled ? 'ยังไม่มีใครรู้เงื่อนไข' : j.bonus));
+    };
     const locked = v.jobs.filter(j => !j.ok && !j.current);
     const fee = change ? cfg.jobFee : 0;
     w.append(div('page', back(act),

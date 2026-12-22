@@ -32,7 +32,7 @@ export const DEFAULT_CFG = {
     potion: { name: 'น้ำยาฟื้นฟู', price: 100, heal: 30 },
     startGold: 0, startPotions: 0,
     jobs: [], jobFee: 500, aptBase: {}, apt: {},
-    quests: [], rankNeed: [2, 3, 4, 5, 6], maxQuests: 3,
+    quests: [], rankNeed: [2, 3, 4, 5, 6], maxQuests: 3, rareChance: 0.2,
     fusion: { cost: 2, minLv: 3 }, recipes: [],
 };
 
@@ -116,6 +116,15 @@ export const priceOf = (cfg, item) => Object.values(cfg.materials).find(m => m[0
 export const questProgress = (S, q) => Math.min(q.n, q.kill ? S.quests.get(q.id)?.kills ?? 0 : S.items.get(q.item) ?? 0);
 export const money = n => `${Number(n).toLocaleString('en-US')} G`;
 
+// มอนที่เป็นเป้าของใบประกาศหายาก: ชิงสกิลได้เฉพาะตัวที่ล้มตอนถือเควสต์
+const rareTargets = cfg => new Set(cfg.quests.filter(q => q.rare && q.kill).map(q => q.kill));
+// สกิลที่มีจริง = ของดาบ + สกิลเนื้อเรื่องที่บอทเพิ่มเอง (สกิลมอนต้องมาจากช่วงชิงเท่านั้น)
+function ownedSkills(S, cfg) {
+    const special = new Set([...monsterSkills(cfg), ...cfg.recipes.map(r => r.name)]);
+    const extras = parseSkills(S.fields.skills).filter(([n]) => !S.skills.has(n) && !S.removed.has(n) && !special.has(n));
+    return new Map([...S.skills, ...extras]);
+}
+
 // ---------- พับประวัติแชตเป็นสถานะ ----------
 
 function applyStatus(S, m, i, cfg) {
@@ -145,7 +154,11 @@ function applyStatus(S, m, i, cfg) {
     S.fresh = new Set();
     S.prey = parsePrey(d.prey, cfg);
     if (!cfg.full) return;
+    const rare = rareTargets(cfg);
     for (const p of S.prey) {
+        if (rare.has(p.name)) {
+            p.locked = ![...S.quests].some(([id, state]) => state.since < i && cfg.quests.find(q => q.id === id)?.kill === p.name);
+        }
         const item = cfg.materials[p.name]?.[0] ?? cfg.stone[0];
         S.items.set(item, (S.items.get(item) ?? 0) + p.count);
         for (const [id, state] of S.quests) {
@@ -208,6 +221,11 @@ const APPLY = {
     job(S, e, cfg, say) {
         const job = cfg.jobs.find(j => j.id === e.job);
         if (!job || S.job === job.id) return false;
+        // อาชีพลับ: swipe อาจทำให้สกิลหรือเควสต์ที่ใช้ปลดหายไป จึงเช็กเงื่อนไขซ้ำที่นี่ (อาชีพปกติคงพฤติกรรมเดิม)
+        if (job.secret) {
+            const owned = ownedSkills(S, cfg);
+            if (!jobCheck(job, owned, aptitude(owned, cfg), S.done).ok) return false;
+        }
         if (S.job) {
             if (S.gold < cfg.jobFee) return false;
             S.gold -= cfg.jobFee;
@@ -218,7 +236,8 @@ const APPLY = {
     },
     accept(S, e, cfg, say) {
         const q = cfg.quests.find(x => x.id === e.quest);
-        if (!q || !S.job || S.quests.has(q.id) || RANKS.indexOf(q.rank) > S.rank || S.quests.size >= cfg.maxQuests) return false;
+        if (!q || !S.job || S.quests.has(q.id) || (q.rare && !S.posted.has(q.id))
+            || RANKS.indexOf(q.rank) > S.rank || S.quests.size >= cfg.maxQuests) return false;
         S.quests.set(q.id, { since: e.pos, kills: 0 });
         say(`ฟรานรับเควสต์กิลด์ "${q.name}" (รางวัล ${money(q.gold)})`);
         return true;
@@ -236,6 +255,8 @@ const APPLY = {
         S.quests.delete(q.id);
         S.gold += q.gold;
         S.done.set(q.id, (S.done.get(q.id) ?? 0) + 1);
+        S.posted.delete(q.id);
+        const atTop = S.rank === RANKS.length - 1;
         let promoted = '';
         // นับเลื่อนแรงก์เฉพาะเควสต์แรงก์ตัวเองหรือต่ำกว่าหนึ่งขั้น
         if (S.rank < RANKS.length - 1 && RANKS.indexOf(q.rank) >= S.rank - 1) {
@@ -247,6 +268,15 @@ const APPLY = {
             }
         }
         say(`ฟรานส่งเควสต์ "${q.name}" สำเร็จ ได้ ${money(q.gold)}${promoted}`);
+        // แรงก์สูงสุด: ส่งงานแต่ละครั้งมีโอกาสที่ใบประกาศหายากจะขึ้นกระดาน (ผลทอย e.roll บันทึกไว้ตอนกด)
+        if (atTop && e.roll < cfg.rareChance) {
+            const waiting = cfg.quests.filter(x => x.rare && x.id !== q.id && !S.posted.has(x.id) && !S.quests.has(x.id));
+            const next = waiting[Math.floor(e.roll / cfg.rareChance * waiting.length)];
+            if (next) {
+                S.posted.add(next.id);
+                say(`มีใบประกาศหายากขึ้นกระดานกิลด์: "${next.name}"`);
+            }
+        }
         return true;
     },
     fuse(S, e, cfg, say) {
@@ -301,7 +331,7 @@ export function compute({ messages, journal = [], cfg, upTo = messages.length - 
         started: false, statusAt: -1, fields: {}, over: {}, prey: [],
         lv: 1, lvTop: 1, sp: 0, skills: new Map(), removed: new Set(), fresh: new Set(), offsets: { hp: 0, mp: 0 },
         gold: cfg.startGold, potions: cfg.startPotions, items: new Map(),
-        job: null, rank: 0, rankProg: 0, quests: new Map(), done: new Map(),
+        job: null, rank: 0, rankProg: 0, quests: new Map(), done: new Map(), posted: new Set(),
         news: [], events: 0, applied: new Set(),
     };
     const end = messages.length - 1;
@@ -342,12 +372,14 @@ export function compute({ messages, journal = [], cfg, upTo = messages.length - 
 export function aptitude(owned, cfg) {
     return Object.fromEntries(APTS.map(k => [k, (cfg.aptBase[k] ?? 1) + (cfg.apt[k] ?? []).filter(n => owned.has(n)).length]));
 }
-export function jobCheck(job, owned, apt) {
+export function jobCheck(job, owned, apt, done) {
     const anyOk = !job.any || job.any.some(n => owned.has(n));
     const lack = (job.all ?? []).filter(n => !owned.has(n));
     const aptOk = !job.apt || apt[job.apt[0]] >= job.apt[1];
     const alt = !!job.orApt && apt[job.orApt[0]] >= job.orApt[1];
-    const ok = (anyOk && !lack.length && aptOk) || alt;
+    // อาชีพลับต้องส่งเควสต์ของมันสำเร็จก่อนด้วย
+    const questOk = !job.quest || (done?.get(job.quest) ?? 0) > 0;
+    const ok = questOk && ((anyOk && !lack.length && aptOk) || alt);
     if (ok) {
         const by = [...(job.all ?? []), ...(job.any ?? []).filter(n => owned.has(n)).slice(0, 1)];
         const free = !job.any && !job.all && !job.apt && !job.orApt;
@@ -355,6 +387,7 @@ export function jobCheck(job, owned, apt) {
     }
     if (!anyOk) lack.push(job.orApt || job.any.length > 2 ? job.need : job.any.join('/'));
     if (!aptOk) lack.push(`${job.apt[0]} ${job.apt[1]}`);
+    if (!questOk) lack.push('เควสต์ใบประกาศหายาก');
     return { ok, why: `ขาด ${lack.join(', ')}` };
 }
 
@@ -368,19 +401,17 @@ export const monsterSkills = cfg => new Set(cfg.monsters.flatMap(m => [m[2], m[3
 
 export function viewOf(S, messages, cfg) {
     const d = S.fields;
-    const special = new Set([...monsterSkills(cfg), ...cfg.recipes.map(r => r.name)]);
-    // สกิลเนื้อเรื่องที่บอทเพิ่มเองแสดงได้ แต่สกิลมอนต้องมาจากช่วงชิงเท่านั้น
-    const extras = parseSkills(d.skills).filter(([n]) => !S.skills.has(n) && !S.removed.has(n) && !special.has(n));
-    const skills = [...S.skills, ...extras].map(([name, lv]) => ({ name, lv, info: skillInfo(name, cfg), fresh: S.fresh.has(name) }));
+    const skills = [...ownedSkills(S, cfg)].map(([name, lv]) => ({ name, lv, info: skillInfo(name, cfg), fresh: S.fresh.has(name) }));
     const owned = new Map(skills.map(s => [s.name, s.lv]));
     const lv = curLv(S);
     const live = S.statusAt >= 0 && messages.slice(S.statusAt + 1).every(m => m.isSystem || m.isNarrator);
-    const prey = S.prey.filter(p => p.skills.length);
+    const prey = S.prey.filter(p => p.skills.length && !p.locked);
     const hunted = messages[S.statusAt]?.hunt?.done ?? null;
     const v = {
         started: S.started, statusAt: S.statusAt, full: cfg.full,
         missing: S.started && lastBot(messages) > S.statusAt,
         live, prey: live ? prey : [], hunted, canHunt: live && prey.length > 0 && !hunted,
+        lockedPrey: live ? S.prey.filter(p => p.locked).map(p => p.name) : [],
         loc: d.loc || '-', time: d.time || '-', mode: d.mode || 'ปกติ', rust: num(d.rust, 0), cores: num(d.cores, 0),
         mood: d.mood || '-', dice: has(d.dice) ? d.dice : '', notice: has(d.notice) ? d.notice : '', quest: has(d.quest) ? d.quest : '',
         choices: String(d.choices ?? '').split(/[|｜]/).map(x => x.trim()).filter(has),
@@ -395,12 +426,14 @@ export function viewOf(S, messages, cfg) {
 
     v.job = jobOf(S, cfg);
     v.apt = aptitude(owned, cfg);
-    v.jobs = cfg.jobs.map(j => ({ ...j, ...jobCheck(j, owned, v.apt), current: j.id === S.job }));
+    v.jobs = cfg.jobs.map(j => ({ ...j, ...jobCheck(j, owned, v.apt, S.done), current: j.id === S.job }));
     v.quests = cfg.quests.map(q => {
         const active = S.quests.has(q.id), have = active || q.item ? questProgress(S, q) : 0;
-        const rank = RANKS.indexOf(q.rank);
-        return { ...q, active, have, ready: active && have >= q.n, locked: rank > S.rank, hidden: !active && rank > S.rank + 1, times: S.done.get(q.id) ?? 0, order: rank };
+        const rank = RANKS.indexOf(q.rank), posted = S.posted.has(q.id);
+        const hidden = !active && (q.rare ? !posted : rank > S.rank + 1);
+        return { ...q, active, posted, have, ready: active && have >= q.n, locked: rank > S.rank, hidden, times: S.done.get(q.id) ?? 0, order: rank };
     });
+    v.rareWaiting = S.rank === RANKS.length - 1 && v.quests.some(q => q.rare) && !v.quests.some(q => q.rare && !q.hidden);
     v.activeCount = S.quests.size;
     const needed = new Map();
     for (const q of v.quests) if (q.active && q.item) needed.set(q.item, (needed.get(q.item) ?? 0) + q.n);

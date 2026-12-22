@@ -81,8 +81,10 @@ const act = {
         const meta = ctx().chatMetadata;
         meta[KEY] ??= { journal: [] };
         const event = { id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`, at, ts: Date.now(), ...fields };
+        const before = snapshot().S.posted;
         meta[KEY].journal.push(event);
-        if (!snapshot().S.applied.has(event.id)) {
+        const { S } = snapshot();
+        if (!S.applied.has(event.id)) {
             meta[KEY].journal.pop();
             ui.msg = 'ทำไม่ได้ในตอนนี้';
             paint();
@@ -90,6 +92,7 @@ const act = {
         }
         (chat[at][IDS] ??= []).push(event.id);
         persist();
+        if ([...S.posted].some(id => !before.has(id))) done = `${done} · มีใบประกาศหายากขึ้นกระดาน!`;
         Object.assign(ui, { draft: null, pick: null, msg: done ?? '' }, after);
         paint();
         if (after && 'screen' in after) win.querySelector('.sword-hud-body').scrollTop = 0;

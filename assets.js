@@ -66,6 +66,7 @@ section.on{display:block}
 .item.hl{border-color:#9fe0a8}
 .item.lock{border:2px dashed #4a4a5e;background:none;color:#aaa6ba}
 .item b{display:block;font-weight:600}
+.rare{display:inline-block;margin-left:6px;padding:1px 6px;border-radius:6px;background:#f1d58a;color:#241c05;font-size:10px;font-weight:700;vertical-align:middle}
 .qty{width:40px;height:40px;flex:none;border-radius:8px;background:#11131c;display:flex;align-items:center;justify-content:center;font-weight:700}
 .side{font-size:12px;text-align:center;flex:none;min-width:60px}
 .link{background:none;border:0;padding:6px 4px;font-size:11px;color:#c9a79e;text-decoration:underline}
