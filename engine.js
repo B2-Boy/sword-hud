@@ -477,6 +477,58 @@ export function rollHunt(v, rng = Math.random) {
     return { log, done: { rows }, lines, ts: Date.now() };
 }
 
+// ---------- กันบอทแต่งผลช่วงชิง ----------
+
+// ประกาศหนึ่งชิ้น = 【...】 หรือ 【ผู้ประกาศ】/【ระบบ】 ที่ตามด้วยข้อความในบรรทัดเดียวกัน
+const ANNOUNCE = /【\s*(?:ผู้ประกาศ|ระบบ)\s*】[^\n【]*|【[^】]{0,300}】/g;
+const GAINED = /ได้รับสกิล|ได้สกิล|สกิลใหม่|เรียนรู้สกิล/;
+const STOLE = /ช่วงชิง[^】]{0,80}?(สำเร็จ|ล้มเหลว|พลาด)|(เริ่ม|ทำงาน)[^】]{0,40}ช่วงชิง/;
+const CHANCE = /มีโอกาส|โอกาส(ที่จะ)?ช่วงชิง/;
+
+// hunt = ผลช่วงชิงที่บอทได้รับก่อนเขียนคำตอบนี้ (null = ยังไม่มีการช่วงชิง ผลใด ๆ จึงแต่งเอง)
+function madeUp(text, hunt, owned, skills) {
+    if (CHANCE.test(text)) return false;
+    const named = [...skills].filter(n => text.includes(n));
+    if (!(STOLE.test(text) || (GAINED.test(text) && named.length))) return false;
+    if (!hunt) return true;
+    if (/ล้มเหลว|พลาด|ไม่สำเร็จ|ไม่ได้/.test(text)) return false;
+    return named.some(n => !owned.has(n)) || (!hunt.log?.length && /ช่วงชิง/.test(text) && /สำเร็จ/.test(text));
+}
+
+// ตัดผลช่วงชิงที่บอทเขียนเองออกจากคำตอบ (ทั้งในเนื้อเรื่องและบรรทัด notice)
+// S = สถานะก่อนคำตอบนี้, own = ผลช่วงชิงที่กดบนคำตอบนี้แล้ว (บอทอาจเขียนต่อหลังกด)
+export function scrubClaims(mes, S, hunt, cfg, own = null) {
+    const prey = parsePrey(parseFields(statusBlock(mes) ?? '').prey, cfg);
+    const skills = new Set([...monsterSkills(cfg), ...prey.flatMap(p => p.skills.map(s => s[0]))]);
+    const known = [hunt, own].filter(Boolean);
+    const result = known.length ? { log: known.flatMap(h => h.log ?? []) } : null;
+    const owned = new Map([...S.skills, ...(own?.log ?? []).map(e => [e.name, e.lv])]);
+    const fake = text => madeUp(text, result, owned, skills);
+    const cut = [];
+    let note = prey.length && !own ? '【ผู้ประกาศ】 ตรวจพบเป้าหมายที่ช่วงชิงได้ รออาจารย์สั่งช่วงชิง' : '';
+    const prose = part => part.replace(ANNOUNCE, unit => {
+        if (!fake(unit)) return unit;
+        cut.push(unit);
+        const out = note;
+        note = '';
+        return out;
+    });
+    const status = block => block.replace(/^([ \t]*\**notice\**[ \t]*[:：][ \t]*)(.+)$/mi, (all, head, body) => {
+        const wrapped = /^【.*】\s*$/.test(body);
+        let dropping = false;
+        const keep = (wrapped ? body.trim().slice(1, -1) : body).split(/\s*[,，]\s*/).filter(part => {
+            // รายการสกิลที่ต่อจากประกาศปลอม เช่น "ได้รับสกิล: ก Lv.1, ข Lv.1"
+            dropping = (dropping && [...skills].some(n => part.trim().startsWith(n))) || fake(part);
+            if (dropping) cut.push(part);
+            return !dropping;
+        }).join(', ');
+        return head + (wrapped && keep ? `【${keep}】` : keep);
+    });
+    const text = mes.split(/(<sword_status>[\s\S]*?(?:<\/sword_status>|$))/i)
+        .map((part, i) => (i % 2 ? status(part) : prose(part))).join('');
+    return cut.length ? { text: text.replace(/\n{3,}/g, '\n\n'), cut } : { text: mes, cut };
+}
+
 // ---------- ข้อความที่แทรกใน prompt ----------
 
 export function promptText(S, messages, cfg, { reminder = true } = {}) {
@@ -502,5 +554,6 @@ export function promptText(S, messages, cfg, { reminder = true } = {}) {
         `เงินที่มี: ${money(v.gold)}${v.job ? ` · แรงก์กิลด์ ${RANKS[v.rank]}` : ''}${v.potions ? ` · ${cfg.potion.name} ${v.potions} ขวด` : ''}`,
         active.length ? `เควสต์กิลด์ที่รับไว้: ${active.map(q => `${q.name} (${q.have}/${q.n}${q.ready ? ' ครบแล้ว รอส่ง' : ''})`).join(', ')}` : '',
         prey && reminder ? 'มอนใน prey ของตาก่อนถูกนับแล้ว ตานี้ใส่ prey เฉพาะมอนที่เพิ่งตายใหม่ ถ้าไม่มีให้เว้นว่าง' : '',
+        'ผลช่วงชิงมีเฉพาะที่แจ้งใน 【ผู้ประกาศ】 ด้านบน ถ้าด้านบนไม่มีแปลว่ายังไม่ได้ช่วงชิง ห้ามเขียนว่าช่วงชิงสำเร็จหรือล้มเหลว ห้ามประกาศว่าได้สกิลจากมอนสเตอร์ สกิลที่ไม่อยู่ในรายการ skills คือยังไม่มี แม้ข้อความก่อนหน้าจะบอกว่าได้',
     ].filter(Boolean).join('\n');
 }

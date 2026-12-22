@@ -1,5 +1,5 @@
 // แชทเฮดสถานะดาบ: อ่านบล็อก <sword_status> จากแชต แสดงในหน้าต่างลอย คิดระบบเกม และส่งค่าที่ยืนยันให้บอทผ่าน prompt
-import { makeCfg, compute, viewOf, promptText, rollHunt, statusBlock, parseFields, lastBot, clean, has } from './engine.js';
+import { makeCfg, compute, viewOf, promptText, rollHunt, scrubClaims, statusBlock, parseFields, lastBot, clean, has } from './engine.js';
 import { renderPanel } from './panel.js';
 import { runForm } from './form.js';
 import { SWORD_SVG, PANEL_CSS, FORM_CSS } from './assets.js';
@@ -56,6 +56,24 @@ function view() {
     return { ...s, v: viewOf(s.S, s.messages, s.cfg) };
 }
 const isForm = v => !v.started && ctx().chat.length === 1 && START.test(ctx().chat[0].mes);
+
+// บอทบางครั้งประกาศผลช่วงชิงเองก่อนระบบจะทอย: ตัดออกจากคำตอบ ของเดิมเก็บไว้ใน sword_cut
+function scrub(i) {
+    const c = ctx(), m = c.chat[i];
+    if (!m?.mes || m.is_user || m.is_system || m.extra?.type === 'narrator' || !isSwordChat()) return;
+    const messages = c.chat.map(adapt), cfg = makeCfg(cardCfg());
+    if (!cfg.full) return;
+    const S = compute({ messages, journal: journal(), cfg, upTo: i - 1 });
+    if (!S.started) return;
+    const prev = messages.slice(0, i).findLast(x => !x.isUser && !x.isSystem && !x.isNarrator);
+    const { text, cut } = scrubClaims(m.mes, S, prev?.hunt ?? null, cfg, readData(m).sword_hunt ?? null);
+    if (!cut.length) return;
+    writeData(m, { sword_cut: cut });
+    m.mes = text;
+    if (m.swipes) m.swipes[m.swipe_id ?? 0] = text;
+    c.updateMessageBlock(i, m);
+    persist();
+}
 
 // SillyTavern เรียกก่อนประกอบ prompt ทุกครั้ง ตอน swipe ข้อความที่กำลังถูกแทนยังอยู่ในแชต จึงข้ามไป
 function inject(upTo) {
@@ -386,8 +404,11 @@ function init() {
         seen = painted = '';
         win.hidden = true;
         Object.assign(ui, { tab: 0, screen: null, open: '', pick: null, draft: null, msg: '' });
+        // แชตที่เปิดค้างไว้: แก้เฉพาะคำตอบล่าสุด
+        setTimeout(() => scrub(ctx().chat.findLastIndex(m => !m.is_user && !m.is_system)), 40);
         later();
     });
+    eventSource.on(eventTypes.MESSAGE_RECEIVED, index => scrub(Number(index)));
     for (const name of ['GENERATION_STARTED', 'GENERATION_ENDED', 'GENERATION_STOPPED', 'MESSAGE_RECEIVED',
         'MESSAGE_SWIPED', 'MESSAGE_DELETED', 'MESSAGE_EDITED', 'MESSAGE_UPDATED']) {
         eventSource.on(eventTypes[name], later);
