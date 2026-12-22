@@ -6,12 +6,12 @@
 #sword-hud-head g.st.on { display: block; }
 #sword-hud-head .sword-hud-badge { position: absolute; top: -4px; right: -4px; min-width: 20px; height: 20px; border-radius: 10px; background: #e5484d; color: #fff; font: 700 13px/20px sans-serif; font-style: normal; }
 #sword-hud-head .sword-hud-badge:empty { display: none; }
-#sword-hud-win { position: fixed; z-index: 2999; right: 8px; width: min(380px, calc(100vw - 16px)); display: flex; flex-direction: column; overflow: hidden; border: 1px solid #6a5f3a; border-radius: 14px; background: #161826; box-shadow: 0 12px 40px #000e; }
+#sword-hud-win { position: fixed; z-index: 2999; right: 8px; width: min(380px, calc(100vw - 16px)); display: flex; flex-direction: column; overflow: hidden; overflow: clip; border: 1px solid #6a5f3a; border-radius: 14px; background: #161826; box-shadow: 0 12px 40px #000e; }
 #sword-hud-win .sword-hud-bar { display: flex; align-items: center; gap: 6px; padding: 4px 6px 4px 14px; background: #20222f; color: #f1d58a; font-weight: 700; }
 #sword-hud-win .sword-hud-bar span { flex: 1; }
 #sword-hud-win .sword-hud-btn { display: grid; place-items: center; width: 40px; height: 40px; margin: 0; padding: 0; border: 1px solid #4a4a5e; border-radius: 10px; background: #2a2c3c; color: #e8e2d4; cursor: pointer; }
 #sword-hud-win .sword-hud-btn[hidden] { display: none; }
-#sword-hud-win .sword-hud-body { display: block; min-height: 0; overflow: auto; text-align: left; overscroll-behavior: contain; }
+#sword-hud-win .sword-hud-body { position: relative; display: block; min-height: 0; overflow: auto; text-align: left; overscroll-behavior: contain; }
 #sword-hud-trash { position: fixed; z-index: 2998; left: calc(50% - 28px); width: 56px; height: 56px; display: none; place-items: center; border: 2px solid #fff9; border-radius: 50%; background: #000b; color: #fff; font-size: 22px; }
 #sword-hud-trash.on { display: grid; }
 #sword-hud-trash.hot { background: #e5484d; transform: scale(1.2); }
