@@ -92,7 +92,6 @@ export function runForm(root, api, cfg) {
             confirmButton();
             add(box, 'button', 'again', '↺ ตอบใหม่').addEventListener('click', () => { answers = {}; go(0); });
         }
-        add(box, 'div', 'foot', '⚔️ ติดตัวทุกดาบ: ช่วงชิง 10% · แต้มสกิล 2');
     }
 
     function confirmButton() {

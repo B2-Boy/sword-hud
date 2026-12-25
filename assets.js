@@ -141,5 +141,4 @@ input[type=text]{width:100%;margin:0;font:inherit;font-size:16px;color:#fff;back
 #go{width:100%;margin-top:12px;font:inherit;font-weight:700;color:#1b1503;background:linear-gradient(#f7df98,#d8ac48);border:0;border-radius:10px;padding:11px;cursor:pointer}
 #go:disabled{opacity:.6}
 .again{width:100%;margin-top:8px;font:inherit;color:#9fc3ee;background:transparent;border:1px solid #2c4a72;border-radius:8px;padding:7px 10px;cursor:pointer}
-#msg{font-size:12px;color:#9fe0a8;margin-top:8px}
-.foot{margin-top:10px;text-align:center;font-size:11px;color:#8aa6cc}`;
+#msg{font-size:12px;color:#9fe0a8;margin-top:8px}`;
