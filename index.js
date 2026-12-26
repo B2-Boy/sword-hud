@@ -127,7 +127,7 @@ const act = {
     },
     hunt(only) {
         const { v } = view();
-        const result = rollHunt(v, Math.random, only);
+        const result = rollHunt(v, undefined, only);
         if (!result) {
             toastr.info(v.absorb ? 'ช้าไป การต่อสู้นั้นผ่านไปแล้ว' : 'ช้าไป ซากของเป้าหมายสลายไปแล้ว');
             paint();
