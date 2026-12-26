@@ -1,6 +1,6 @@
 // หน้าจอของหน้าต่างสถานะ: วาดใหม่ทั้งหน้าจากข้อมูลที่ engine คำนวณให้
 import { PANEL_CSS, SWORD_SVG } from './assets.js';
-import { HUNTING, RANKS, APTS, money, monsterSkills } from './engine.js';
+import { HUNTING, RANKS, APTS, money, monsterSkills, gainText } from './engine.js';
 
 const TABS = ['ดาบ', 'ฟราน', 'สกิล', 'ร่าง', 'กระเป๋า', 'กิลด์'];
 const APT_COLORS = ['#f1d58a', '#9fe0a8', '#b48cff', '#e0656f'];
@@ -46,7 +46,7 @@ function header({ v, cfg }) {
     return div('hd', face,
         div('grow',
             div('nm', cfg.stages[v.stage]?.[1] ?? ''),
-            div('muted', `โหมด${v.mode} · ช่วงชิง ${v.odds}%`),
+            div('muted', `โหมด${v.mode} · ช่วงชิง ${v.unlocked ? `${v.odds}%` : '🔒'}`),
             h('div', { class: 'muted', id: 'loc' }, `📍 ${v.loc} · ${v.time}`)),
         div('lv', h('small', null, 'LEVEL'), String(v.lv)));
 }
@@ -61,8 +61,10 @@ function mainScreen(w, ctx) {
     }
     if (v.notice) w.append(div('nt', `【ระบบ】 ${v.notice}`));
     if (v.dice) w.append(div('dc', `🎲 เต๋าชะตา: ${v.dice}`));
+    if (v.absorbed.length) w.append(absorbBox(ctx));
     if (v.prey.length) w.append(huntBox(ctx));
-    if (v.lockedPrey?.length) w.append(div('nt', `🔒 ${v.lockedPrey.join(', ')}: ชิงสกิลได้เฉพาะตัวที่ล้มตอนถือเควสต์ใบประกาศหายาก`));
+    else if (v.tried.length) w.append(div('nt', `ใช้ช่วงชิงกับ${v.tried.join(', ')}ในการต่อสู้นี้ไปแล้ว`));
+    if (v.lockedPrey?.length) w.append(div('nt', `🔒 ${v.lockedPrey.join(', ')}: ${v.absorb ? 'ได้สกิลเฉพาะตอนถือเควสต์ใบประกาศหายาก' : 'ชิงสกิลได้เฉพาะตัวที่ล้มตอนถือเควสต์ใบประกาศหายาก'}`));
     w.append(div('bars', bar('HP ฟราน', v.hp[0], v.hp[1], '#e0656f'), bar('MP ดาบ', v.mp[0], v.mp[1], '#5aaefc')));
     if (cfg.full) w.append(jobCard(ctx));
 
@@ -83,10 +85,19 @@ function mainScreen(w, ctx) {
     }
 }
 
+function absorbBox({ v }) {
+    const box = h('div', { class: 'hunt', id: 'absorb' });
+    box.append(div('ht', '✨ ดูดหินเวทแล้ว'));
+    for (const a of v.absorbed) {
+        box.append(div('hn', `${a.name}${a.count > 1 ? ` x${a.count}` : ''}`), ...a.gains.map(g => div('rr ok', gainText(g))));
+    }
+    return box;
+}
+
 function huntBox({ v, ui, act }) {
     const box = h('div', { class: 'hunt', id: 'hunt' });
     const names = v.prey.map(p => `${p.name}${p.count > 1 ? ` x${p.count}` : ''}${p.boss ? ' (บอส)' : ''}`).join(', ');
-    box.append(div('ht', `🎯 ล้มได้: ${names}`));
+    box.append(div('ht', v.absorb ? `⚔️ กำลังสู้: ${names}` : `🎯 ล้มได้: ${names}`));
     if (v.hunted) {
         box.append(div('hn', 'ช่วงชิงไปแล้ว'), ...v.hunted.rows.map(([text, ok]) => div(`rr ${ok ? 'ok' : 'no'}`, text)),
             div('hn', 'บอทรู้ผลแล้ว พิมพ์ตาต่อไปได้เลย'));
@@ -106,7 +117,7 @@ function huntBox({ v, ui, act }) {
                 act.update();
             }, 900);
         })),
-        div('hn', 'ทอยแยกทีละสกิล · ได้เลเวลตามแรงก์มอน · กดได้ครั้งเดียว'));
+        div('hn', v.absorb ? 'ดึงจากตัวที่ยังไม่ตาย ได้แล้วมันจะเสียสกิลนั้น ลองได้ครั้งเดียวต่อการต่อสู้' : 'ทอยแยกทีละสกิล · ได้เลเวลตามแรงก์มอน · กดได้ครั้งเดียว'));
     return box;
 }
 
@@ -125,7 +136,7 @@ function jobCard({ v, act }) {
 
 function tabSword(s, { v }) {
     s.append(bar('EXP', v.exp[0], v.exp[1], '#f1d58a'),
-        grid([['โอกาสช่วงชิง', `${v.odds}%`], ['แต้มสกิล', v.sp], ['แก่นที่ดูดแล้ว', v.cores], ['โหมด', v.mode]]));
+        grid([['โอกาสช่วงชิง', v.unlocked ? `${v.odds}%` : '🔒'], ['แต้มสกิล', v.sp], ['แก่นที่ดูดแล้ว', v.cores], ['โหมด', v.mode]]));
 }
 
 function tabFran(s, { v, cfg }) {
@@ -138,6 +149,7 @@ function tabFran(s, { v, cfg }) {
 function tabSkills(s, ctx) {
     const { v, cfg, ui, act } = ctx;
     s.append(div('h', `แตะสกิลเพื่อดูรายละเอียดหรืออัปเกรด · แต้มเหลือ ${v.sp}`));
+    if (!v.unlocked) s.append(div('nt', `🔒 ช่วงชิง: ปลดเมื่อดูดหินเวทของ${cfg.unlockBoss}${cfg.unlockHint ? ` (${cfg.unlockHint})` : ''}`));
     for (const x of v.skills) s.append(skillRow(x, ctx));
     if (cfg.full && cfg.recipes.length) s.append(button('wide', 'หลอมรวมสกิล', () => act.screen('fuse')));
 
@@ -148,7 +160,7 @@ function tabSkills(s, ctx) {
     if (!ui.dex) return;
     for (const [name, rank, a, b, boss] of cfg.monsters) {
         s.append(div('mon', h('b', null, `${name} (${rank}${boss ? ' · บอส' : ''})`),
-            [a, b].map(n => h('span', { class: owned.has(n) ? 'core got' : 'core' }, owned.has(n) ? n : '???'))));
+            [a, b, ...(cfg.absorb && name === cfg.unlockBoss ? [HUNTING] : [])].map(n => h('span', { class: owned.has(n) ? 'core got' : 'core' }, owned.has(n) ? n : '???'))));
     }
 }
 

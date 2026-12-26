@@ -1,5 +1,5 @@
 // แชทเฮดสถานะดาบ: อ่านบล็อก <sword_status> จากแชต แสดงในหน้าต่างลอย คิดระบบเกม และส่งค่าที่ยืนยันให้บอทผ่าน prompt
-import { makeCfg, compute, viewOf, promptText, rollHunt, scrubClaims, statusBlock, parseFields, lastBot, clean, has } from './engine.js';
+import { makeCfg, compute, viewOf, promptText, rollHunt, scrubClaims, statusBlock, parseFields, lastBot, clean, has, gainText } from './engine.js';
 import { renderPanel } from './panel.js';
 import { runForm } from './form.js';
 import { SWORD_SVG, PANEL_CSS, FORM_CSS } from './assets.js';
@@ -121,13 +121,14 @@ const act = {
         const { v } = view();
         const result = rollHunt(v);
         if (!result) {
-            toastr.info('ช้าไป ซากของเป้าหมายสลายไปแล้ว');
+            toastr.info(v.absorb ? 'ช้าไป การต่อสู้นั้นผ่านไปแล้ว' : 'ช้าไป ซากของเป้าหมายสลายไปแล้ว');
             paint();
             return false;
         }
         const m = ctx().chat[v.statusAt];
         const old = readData(m).sword_hunt;
-        writeData(m, { sword_hunt: { ...result, log: [...(old?.log ?? []), ...result.log], lines: [...(old?.lines ?? []), ...result.lines] } });
+        const steal = result.steal && [...(old?.steal ?? []), ...result.steal];
+        writeData(m, { sword_hunt: { ...result, log: [...(old?.log ?? []), ...result.log], lines: [...(old?.lines ?? []), ...result.lines], ...(steal ? { steal } : {}) } });
         persist();
         badge();
         return true;
@@ -173,8 +174,11 @@ const act = {
             // เปลี่ยนแชตหรือ swipe ระหว่างรอ: ทิ้งคำตอบ
             if (ctx().getCurrentChatId() !== chatId || ctx().chat[i] !== m || swipeKey(m) !== swipe) return;
             // การล้มมอนในข้อความนี้เกิดขึ้นแล้ว ถ้าบล็อกใหม่ไม่มี prey ให้คงของเดิมไว้
-            const oldPrey = parseFields(statusBlock(m.mes)).prey;
-            if (has(oldPrey) && !has(parseFields(block).prey)) block = `${block.trim()}\nprey: ${oldPrey}`;
+            // ศัตรูที่ยังสู้อยู่ (foe) ก็คงไว้เช่นกัน
+            for (const key of ['prey', 'foe']) {
+                const old = parseFields(statusBlock(m.mes))[key];
+                if (has(old) && !has(parseFields(block)[key])) block = `${block.trim()}\n${key}: ${old}`;
+            }
             m.mes = `${m.mes.replace(STATUS_ANY, '').trimEnd()}\n\n<sword_status>\n${block.trim()}\n</sword_status>`;
             if (m.swipes) m.swipes[m.swipe_id ?? 0] = m.mes;
             writeData(m, { status_ts: Date.now() });
@@ -259,6 +263,10 @@ function refresh() {
     const key = v.started ? `${v.statusAt}:${swipeKey(m)}:${statusBlock(m.mes)}` : form ? 'form' : 'wait';
     if (key !== seen) {
         if (v.started && seen && win.hidden) unseen = true;
+        // ได้สกิลจากหินเวทตอนหน้าต่างปิดอยู่: เด้งบอกหนึ่งครั้ง
+        if (v.started && seen && win.hidden && v.absorbed?.length) {
+            toastr.success(v.absorbed.flatMap(a => a.gains.map(gainText)).join(' · '), '✨ ดูดหินเวท');
+        }
         if (seen && !busy.requesting && ui.msg !== 'ได้สถานะใหม่แล้ว') ui.msg = '';
         seen = key;
         paint(current);

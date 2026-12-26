@@ -100,7 +100,7 @@ export function runForm(root, api, cfg) {
         const msg = add(box, 'div');
         msg.id = 'msg';
         button.addEventListener('click', async () => {
-            const text = `【ยืนยันการเกิดใหม่】 ชื่อชาติก่อน: ${clean(name).replace(/\//g, '') || 'จำไม่ได้'} / สกิลพิเศษ: ${clean(answers.gift.value)} / สกิลล่า: ช่วงชิง Lv.1 / แต้มสกิล: 2 / ความยาก: ${clean(answers.mode.value)} / จุดเริ่ม: ${clean(answers.scene.value)}`;
+            const text = `【ยืนยันการเกิดใหม่】 ชื่อชาติก่อน: ${clean(name).replace(/\//g, '') || 'จำไม่ได้'} / สกิลพิเศษ: ${clean(answers.gift.value)} / ${cfg.absorb ? '' : 'สกิลล่า: ช่วงชิง Lv.1 / '}แต้มสกิล: 2 / ความยาก: ${clean(answers.mode.value)} / จุดเริ่ม: ${clean(answers.scene.value)}`;
             button.disabled = true;
             button.textContent = 'กำลังเกิดใหม่...';
             try {
