@@ -164,7 +164,7 @@ function tabSword(s, { v }) {
 
 function tabFran(s, { v, cfg }) {
     const bond = v.bond >= 90 ? 'ใจเดียวกัน' : v.bond >= 70 ? 'ครอบครัว' : v.bond >= 40 ? 'คู่หู' : v.bond >= 20 ? 'เริ่มเชื่อใจ' : 'ยังระแวง';
-    s.append(bar('HP', v.hp[0], v.hp[1], '#e0656f'), bar(`ความผูกพัน · ${bond}`, v.bond, 100, '#ff9ec4'),
+    s.append(bar(`ความผูกพัน · ${bond}`, v.bond, 100, '#ff9ec4'),
         grid([['เลเวลฟราน', v.franLv], ['อารมณ์ตอนนี้', v.mood],
             ...(cfg.full ? [['อาชีพ', v.job?.name ?? '-'], ['แรงก์กิลด์', v.job ? RANKS[v.rank] : '-']] : [])]));
 }
