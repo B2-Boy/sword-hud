@@ -66,7 +66,7 @@ function mainScreen(w, ctx) {
     else if (v.tried.length) w.append(div('nt', `ใช้ช่วงชิงกับ${v.tried.join(', ')}ในการต่อสู้นี้ไปแล้ว`));
     if (v.weekly && v.unlocked && !v.hunted) {
         if (v.stealWait) w.append(div('nt', `⏳ ช่วงชิงใช้ได้อีกครั้งวันที่ ${v.day + v.stealWait} (อีก ${v.stealWait} วัน)`));
-        else if (!v.prey.length) {
+        else if (!v.prey.length && !v.cracked) {
             w.append(div('aim', button('wide', '🎯 เล็งช่วงชิงคนหรือมอนตรงหน้า', () => act.setInput('(อาจารย์เล็งคนตรงหน้าเป็นเป้าช่วงชิง แต่ยังไม่ได้ใช้)'))));
         }
     }

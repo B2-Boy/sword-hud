@@ -515,10 +515,12 @@ export function viewOf(S, messages, cfg) {
         : weekly ? (hunted || !stealWait ? S.foes : [])
         : S.foes.filter(p => hunted || !S.tried.has(p.name));
     const prey = targets.filter(p => p.skills.length && !p.locked);
+    // ใบดาบร้าว (HP ดาบ 0) ใช้สกิลไม่ได้ รวมถึงช่วงชิง
+    const cracked = !!cfg.swordHp && bladeOf(S, cfg) <= 0;
     const v = {
         started: S.started, statusAt: S.statusAt, full: cfg.full,
         missing: S.started && lastBot(messages) > S.statusAt,
-        live, prey: live ? prey : [], hunted, canHunt: live && prey.length > 0 && !hunted,
+        live, prey: live && (hunted || !cracked) ? prey : [], hunted, canHunt: live && prey.length > 0 && !hunted && !cracked, cracked,
         lockedPrey: live ? [...new Set([...S.prey, ...(unlocked ? S.foes : [])].filter(p => p.locked).map(p => p.name))] : [],
         absorb: !!cfg.absorb, unlocked, absorbed: live ? S.absorbed : [],
         weekly, stealWait, day: S.day, stealEvery: cfg.stealEvery, stealPenalty: cfg.stealPenalty,
