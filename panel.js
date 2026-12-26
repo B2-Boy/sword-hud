@@ -71,7 +71,8 @@ function mainScreen(w, ctx) {
         }
     }
     if (v.lockedPrey?.length) w.append(div('nt', `🔒 ${v.lockedPrey.join(', ')}: ${v.absorb ? 'ได้สกิลเฉพาะตอนถือเควสต์ใบประกาศหายาก' : 'ชิงสกิลได้เฉพาะตัวที่ล้มตอนถือเควสต์ใบประกาศหายาก'}`));
-    w.append(div('bars', bar('HP ฟราน', v.hp[0], v.hp[1], '#e0656f'), bar('MP ดาบ', v.mp[0], v.mp[1], '#5aaefc')));
+    w.append(div('bars', bar('HP ฟราน', v.hp[0], v.hp[1], '#e0656f'), v.sword && bar('HP ดาบ', v.sword[0], v.sword[1], '#f0a35e'), bar('MP ดาบ', v.mp[0], v.mp[1], '#5aaefc')));
+    if (v.sword && v.sword[0] < v.sword[1]) w.append(repairRow(ctx));
     if (cfg.full) w.append(jobCard(ctx));
 
     const sections = [tabSword, tabFran, tabSkills, tabStages, tabBag, tabGuild];
@@ -147,6 +148,14 @@ function jobCard({ v, act }) {
 }
 
 // ---------- แท็บ ----------
+
+// ใบดาบสึก: ปุ่มซ่อมตัวเองด้วย MP (ซ่อนเมื่อ HP ดาบเต็ม)
+function repairRow({ v, cfg, act }) {
+    const { repairMp, repairHeal } = cfg.swordHp;
+    return div('warn',
+        div('grow', v.sword[0] <= 0 ? '⚠️ ใบดาบร้าว ใช้สกิลและเวทไม่ได้จนกว่าจะซ่อม' : `ซ่อมตัวเอง: ใช้ MP ${repairMp} ได้ HP ดาบ +${repairHeal}`),
+        button('', '🔧 ซ่อม', () => act.run({ t: 'repair' }, 'ซ่อมใบดาบแล้ว'), v.mp[0] < repairMp));
+}
 
 function tabSword(s, { v }) {
     s.append(bar('EXP', v.exp[0], v.exp[1], '#f1d58a'),
@@ -331,10 +340,10 @@ function fuseScreen(w, { v, cfg, ui, act }) {
 }
 
 function editScreen(w, { v, cfg, ui, act }) {
-    const now = { hp: v.hp[0], hpMax: v.hp[1], mp: v.mp[0], mpMax: v.mp[1], lv: v.lv, exp: v.exp[0], bond: v.bond, sp: v.sp, gold: v.gold, rank: v.rank };
+    const now = { hp: v.hp[0], hpMax: v.hp[1], mp: v.mp[0], mpMax: v.mp[1], lv: v.lv, exp: v.exp[0], bond: v.bond, sp: v.sp, gold: v.gold, rank: v.rank, ...(v.sword ? { sword_hp: v.sword[0], sword_hpMax: v.sword[1] } : {}) };
     ui.draft ??= { base: now, values: { ...now }, add: {}, remove: [] };
     const draft = ui.draft;
-    const fields = [['hp', 'HP ฟราน'], ['hpMax', 'HP สูงสุด'], ['mp', 'MP ดาบ'], ['mpMax', 'MP สูงสุด'], ['lv', 'เลเวลดาบ'], ['exp', 'EXP'],
+    const fields = [['hp', 'HP ฟราน'], ['hpMax', 'HP สูงสุด'], ...(v.sword ? [['sword_hp', 'HP ดาบ'], ['sword_hpMax', 'HP ดาบสูงสุด']] : []), ['mp', 'MP ดาบ'], ['mpMax', 'MP สูงสุด'], ['lv', 'เลเวลดาบ'], ['exp', 'EXP'],
         ['bond', 'ความผูกพัน'], ['sp', 'แต้มสกิล'], ...(cfg.full ? [['gold', 'เงิน (G)']] : [])];
     const box = div('fields', fields.map(([key, label]) => h('label', null, label, h('input', {
         type: 'number', inputmode: 'numeric', 'data-key': key, value: draft.values[key], min: 0,
@@ -367,7 +376,7 @@ function editScreen(w, { v, cfg, ui, act }) {
         for (const [key, value] of Object.entries(draft.values)) {
             const n = Math.round(Number(value));
             if (value === '' || !Number.isFinite(n) || n === Number(draft.base[key])) continue;
-            set[key] = Math.max(key === 'lv' || key === 'hpMax' || key === 'mpMax' ? 1 : 0, Math.min(key === 'bond' ? 100 : key === 'rank' ? RANKS.length - 1 : 999999, n));
+            set[key] = Math.max(key === 'lv' || key === 'hpMax' || key === 'mpMax' || key === 'sword_hpMax' ? 1 : 0, Math.min(key === 'bond' ? 100 : key === 'rank' ? RANKS.length - 1 : 999999, n));
         }
         const added = Object.entries(draft.add);
         if (!Object.keys(set).length && !added.length && !draft.remove.length) return act.screen(null);

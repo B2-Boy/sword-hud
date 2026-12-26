@@ -40,6 +40,8 @@ export const DEFAULT_CFG = {
     absorbRate: 1,
     // ช่วงชิง: stealEvery = ใช้ได้หนึ่งครั้งในกี่วันของเรื่อง (0 = ครั้งเดียวต่อการต่อสู้), stealPenalty = โอกาสหารด้วยค่านี้
     stealEvery: 0, stealPenalty: 1,
+    // HP ของใบดาบ แยกจาก HP ฟราน: { max: [ฐาน, เพิ่มต่อเลเวลดาบ], repairMp, repairHeal } (null = การ์ดเก่า ไม่มีระบบนี้)
+    swordHp: null,
 };
 
 export function makeCfg(card) {
@@ -98,7 +100,7 @@ export function parsePrey(text, cfg) {
 }
 
 // ค่าที่จำต่อจากบล็อกก่อนได้ ถ้าบล็อกใหม่ไม่ได้ใส่มา
-const STICKY = ['loc', 'time', 'mode', 'lv', 'exp', 'mp', 'cores', 'fran_lv', 'hp', 'bond', 'skills'];
+const STICKY = ['loc', 'time', 'mode', 'lv', 'exp', 'mp', 'cores', 'fran_lv', 'hp', 'sword_hp', 'bond', 'skills'];
 
 // ---------- ค่าที่ใช้ร่วมกัน ----------
 
@@ -111,6 +113,10 @@ const jobOf = (S, cfg) => cfg.jobs.find(j => j.id === S.job) ?? null;
 const curLv = S => S.over.lv ?? S.lv;
 const franLv = S => num(S.fields.fran_lv, 1);
 function maxOf(S, cfg, key) {
+    if (key === 'sword_hp') {
+        const [base, step] = cfg.swordHp.max;
+        return base + step * curLv(S) + S.offsets.sword_hp;
+    }
     if (cfg.full) {
         const [base, step] = cfg.formulas[key];
         return base + step * (key === 'hp' ? franLv(S) : curLv(S)) + (jobOf(S, cfg)?.[key] ?? 0) + S.offsets[key];
@@ -118,6 +124,11 @@ function maxOf(S, cfg, key) {
     return S.over[`${key}Max`] ?? pair(S.fields[key], key === 'hp' ? 40 : 50)[1];
 }
 const curOf = (S, cfg, key) => Math.min(S.over[key] ?? pair(S.fields[key], 0)[0], maxOf(S, cfg, key));
+// HP ใบดาบ: บอทรายงานในบรรทัด sword_hp ถ้ายังไม่เคยรายงานถือว่าเต็ม
+function bladeOf(S, cfg) {
+    const max = maxOf(S, cfg, 'sword_hp');
+    return Math.max(0, Math.min(max, S.over.sword_hp ?? num(String(S.fields.sword_hp ?? '').split('/')[0], max)));
+}
 export const priceOf = (cfg, item) => Object.values(cfg.materials).find(m => m[0] === item)?.[1] ?? cfg.stone[1];
 export const questProgress = (S, q) => Math.min(q.n, q.kill ? S.quests.get(q.id)?.kills ?? 0 : S.items.get(q.item) ?? 0);
 export const money = n => `${Number(n).toLocaleString('en-US')} G`;
@@ -187,6 +198,8 @@ function applyStatus(S, m, i, cfg, say = () => {}) {
     if (block === null) return;
     const d = parseFields(block);
     if (dayOf(d.time) > S.day) S.day = dayOf(d.time);   // วันของเรื่องไม่ย้อนกลับ
+    // บอทไม่ส่ง sword_hp มา: ยึดค่าหลังซ่อมหรือแก้ค่า ไม่ย้อนกลับไปค่าเก่า
+    if (!has(d.sword_hp) && S.over.sword_hp !== undefined) d.sword_hp = String(S.over.sword_hp);
     for (const key of STICKY) if (!has(d[key]) && S.fields[key] !== undefined) d[key] = S.fields[key];
     const lv = num(d.lv, S.started ? S.lv : 1);
     if (!S.started) {
@@ -291,6 +304,18 @@ const APPLY = {
         say(`ฟรานดื่ม${cfg.potion.name} ตอนนี้ HP เป็น ${next}/${max} แล้ว`);
         return true;
     },
+    // ดาบซ่อมตัวเอง: ใช้ MP ฟื้น HP ใบดาบ
+    repair(S, e, cfg, say, set) {
+        const r = cfg.swordHp;
+        if (!r) return false;
+        const max = maxOf(S, cfg, 'sword_hp'), now = bladeOf(S, cfg), mp = curOf(S, cfg, 'mp');
+        if (now >= max || mp < r.repairMp) return false;
+        const next = Math.min(max, now + r.repairHeal);
+        set('sword_hp', next);
+        set('mp', mp - r.repairMp);
+        say(`อาจารย์ซ่อมใบดาบ (MP -${r.repairMp}) ตอนนี้ HP ดาบ ${next}/${max} MP ${mp - r.repairMp}`);
+        return true;
+    },
     job(S, e, cfg, say) {
         const job = cfg.jobs.find(j => j.id === e.job);
         if (!job || S.job === job.id) return false;
@@ -371,12 +396,12 @@ const APPLY = {
             set('lv', s.lv);
             S.lvTop = s.lv;
         }
-        for (const key of ['hp', 'mp']) {
+        for (const key of cfg.swordHp ? ['hp', 'mp', 'sword_hp'] : ['hp', 'mp']) {
             if (s[`${key}Max`] === undefined) continue;
             if (cfg.full) S.offsets[key] += s[`${key}Max`] - maxOf(S, cfg, key);
             else set(`${key}Max`, s[`${key}Max`]);
         }
-        for (const key of ['hp', 'mp', 'exp', 'bond']) if (s[key] !== undefined) set(key, s[key]);
+        for (const key of ['hp', 'mp', 'sword_hp', 'exp', 'bond']) if (s[key] !== undefined) set(key, s[key]);
         if (s.sp !== undefined) S.sp = s.sp;
         if (s.gold !== undefined) S.gold = s.gold;
         if (s.rank !== undefined) [S.rank, S.rankProg] = [s.rank, 0];
@@ -402,7 +427,7 @@ const APPLY = {
 export function compute({ messages, journal = [], cfg, upTo = messages.length - 1 }) {
     const S = {
         started: false, statusAt: -1, fields: {}, over: {}, prey: [],
-        lv: 1, lvTop: 1, sp: 0, skills: new Map(), removed: new Set(), fresh: new Set(), offsets: { hp: 0, mp: 0 },
+        lv: 1, lvTop: 1, sp: 0, skills: new Map(), removed: new Set(), fresh: new Set(), offsets: { hp: 0, mp: 0, sword_hp: 0 },
         gold: cfg.startGold, potions: cfg.startPotions, items: new Map(),
         job: null, rank: 0, rankProg: 0, quests: new Map(), done: new Map(), posted: new Set(),
         news: [], events: 0, applied: new Set(),
@@ -504,6 +529,7 @@ export function viewOf(S, messages, cfg) {
         lv, stage: Math.max(0, cfg.stages.filter(s => lv >= s[0]).length - 1),
         exp: [S.over.exp ?? pair(d.exp, 0)[0], pair(d.exp, lv * 100)[1] || lv * 100],
         hp: [curOf(S, cfg, 'hp'), maxOf(S, cfg, 'hp')], mp: [curOf(S, cfg, 'mp'), maxOf(S, cfg, 'mp')],
+        sword: cfg.swordHp ? [bladeOf(S, cfg), maxOf(S, cfg, 'sword_hp')] : null,
         bond: S.over.bond ?? num(d.bond, 0), franLv: franLv(S),
         sp: S.sp, skills, odds: stealOdds(cfg, owned.get(HUNTING) ?? 1),
         gold: S.gold, potions: S.potions, rank: S.rank, rankProg: S.rankProg,
@@ -654,6 +680,8 @@ export function promptText(S, messages, cfg, { reminder = true } = {}) {
     return [
         head, news, skills, `sp: ${v.sp}`,
         `HP ฟรานสูงสุด ${v.hp[1]} · MP ดาบสูงสุด ${v.mp[1]}`,
+        v.sword ? `ดาบมี HP ของตัวเอง (บรรทัด sword_hp) ตอนนี้ ${v.sword.join('/')} แยกจาก hp ของฟราน: โดนตัวฟรานลด hp ส่วนใบดาบปัด รับ หรือฟันของแข็งลด sword_hp ใส่บรรทัด sword_hp ในบล็อกสถานะทุกครั้ง` : '',
+        v.sword && v.sword[0] <= 0 ? 'ใบดาบร้าว (sword_hp 0): ใช้สกิลและเวทผ่านดาบไม่ได้จนกว่าจะซ่อม' : '',
         changed.length ? `ค่าปัจจุบันที่ระบบปรับแล้ว: ${changed.join(', ')}` : '',
         v.job ? `อาชีพฟราน: ${v.job.name} (ผลตอนต่อสู้: ${v.job.bonus})` : 'ฟรานยังไม่ได้ลงทะเบียนกิลด์ จึงยังไม่มีอาชีพและแรงก์',
         `เงินที่มี: ${money(v.gold)}${v.job ? ` · แรงก์กิลด์ ${RANKS[v.rank]}` : ''}${v.potions ? ` · ${cfg.potion.name} ${v.potions} ขวด` : ''}`,
