@@ -24,7 +24,7 @@ export const DEFAULT_CFG = {
         'ฟื้นฟู': ['ใช้งาน', 'รักษาบาดแผลให้ผู้ถือ', '10 MP'],
         'เสริมร่างกาย': ['ใช้งาน', 'เพิ่มแรงและความเร็วให้ผู้ถือชั่วครู่', '6 MP'],
     },
-    stages: [[1, 'ดาบสนิม', 'ใบดาบขึ้นสนิม แต่จิตยังคม'], [10, 'ดาบเหล็กตื่นรู้', 'สนิมหลุด พลังจิตแรงขึ้น'],
+    stages: [[1, 'ดาบไร้นาม', 'เพิ่งตื่นในร่างใหม่ แต่จิตยังคม'], [10, 'ดาบเหล็กตื่นรู้', 'พลังจิตแรงขึ้นจนรู้สึกได้'],
         [25, 'ดาบรูนวิญญาณ', 'อักขระบนใบดาบเรืองแสง'], [50, 'ดาบดาราอรุณ', 'ร่างสูงสุดที่ยังไม่มีใครเคยเห็น']],
     odds: [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 99],
     formulas: { hp: [25, 5], mp: [45, 5] },
@@ -92,7 +92,7 @@ export function parsePrey(text, cfg) {
 }
 
 // ค่าที่จำต่อจากบล็อกก่อนได้ ถ้าบล็อกใหม่ไม่ได้ใส่มา
-const STICKY = ['loc', 'time', 'mode', 'lv', 'exp', 'mp', 'rust', 'cores', 'fran_lv', 'hp', 'bond', 'skills'];
+const STICKY = ['loc', 'time', 'mode', 'lv', 'exp', 'mp', 'cores', 'fran_lv', 'hp', 'bond', 'skills'];
 
 // ---------- ค่าที่ใช้ร่วมกัน ----------
 
@@ -412,7 +412,7 @@ export function viewOf(S, messages, cfg) {
         missing: S.started && lastBot(messages) > S.statusAt,
         live, prey: live ? prey : [], hunted, canHunt: live && prey.length > 0 && !hunted,
         lockedPrey: live ? S.prey.filter(p => p.locked).map(p => p.name) : [],
-        loc: d.loc || '-', time: d.time || '-', mode: d.mode || 'ปกติ', rust: num(d.rust, 0), cores: num(d.cores, 0),
+        loc: d.loc || '-', time: d.time || '-', mode: d.mode || 'ปกติ', cores: num(d.cores, 0),
         mood: d.mood || '-', dice: has(d.dice) ? d.dice : '', notice: has(d.notice) ? d.notice : '', quest: has(d.quest) ? d.quest : '',
         choices: String(d.choices ?? '').split(/[|｜]/).map(x => x.trim()).filter(has),
         lv, stage: Math.max(0, cfg.stages.filter(s => lv >= s[0]).length - 1),

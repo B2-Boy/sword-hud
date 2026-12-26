@@ -124,7 +124,7 @@ function jobCard({ v, act }) {
 // ---------- แท็บ ----------
 
 function tabSword(s, { v }) {
-    s.append(bar('EXP', v.exp[0], v.exp[1], '#f1d58a'), bar('สนิมที่เหลือ (%)', v.rust, 100, '#b06a3c'),
+    s.append(bar('EXP', v.exp[0], v.exp[1], '#f1d58a'),
         grid([['โอกาสช่วงชิง', `${v.odds}%`], ['แต้มสกิล', v.sp], ['แก่นที่ดูดแล้ว', v.cores], ['โหมด', v.mode]]));
 }
 
