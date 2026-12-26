@@ -86,6 +86,8 @@ section.on{display:block}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}
 .chip{border:1px solid #6e3a30;border-radius:20px;padding:3px 11px;font-size:12px}
 .two button{width:100%;min-height:44px;border:1px solid #ffb199;border-radius:8px;background:#4a221a;font-weight:700}
+.two+.two{margin-top:6px}
+.aim{margin:0 14px 10px}
 .hn{font-size:11px;color:#c9a79e;margin-top:6px}
 .rr{font-size:13px;margin-top:4px}
 .rr.ok{color:#9fe0a8}

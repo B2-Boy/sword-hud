@@ -36,6 +36,10 @@ export const DEFAULT_CFG = {
     fusion: { cost: 2, minLv: 3 }, recipes: [],
     // การ์ดตามมังงะ: absorb = ดูดหินเวทแล้วได้สกิลเอง ช่วงชิงได้จากบอส unlockBoss เท่านั้น
     absorb: false, unlockBoss: '', unlockHint: '',
+    // โอกาสที่หินเวทหนึ่งก้อนมีสกิลแต่ละอย่างของมอน (1 = แน่นอน) บอสและเป้าใบหายากแน่นอนเสมอ
+    absorbRate: 1,
+    // ช่วงชิง: stealEvery = ใช้ได้หนึ่งครั้งในกี่วันของเรื่อง (0 = ครั้งเดียวต่อการต่อสู้), stealPenalty = โอกาสหารด้วยค่านี้
+    stealEvery: 0, stealPenalty: 1,
 };
 
 export function makeCfg(card) {
@@ -129,29 +133,49 @@ function ownedSkills(S, cfg) {
 
 // ---------- พับประวัติแชตเป็นสถานะ ----------
 
+// ค่าสุ่ม 0 ถึง <1 ที่ได้เท่าเดิมทุกครั้งที่คิดใหม่จากคีย์เดิม (FNV-1a แล้วผสมบิต)
+export function luck(key) {
+    let h = 2166136261;
+    for (const ch of key) h = Math.imul(h ^ ch.codePointAt(0), 16777619);
+    h ^= h >>> 16; h = Math.imul(h, 0x85ebca6b); h ^= h >>> 13; h = Math.imul(h, 0xc2b2ae35); h ^= h >>> 16;
+    return (h >>> 0) / 4294967296;
+}
+// วันของเรื่องจากบรรทัด time เช่น "วันที่ 3 บ่าย" (รับเลขไทยด้วย)
+const dayOf = time => Number(String(time ?? '').replace(/[๐-๙]/g, c => c.charCodeAt(0) - 0x0E50).match(/(?:วันที่|วัน|Day)\s*(\d+)/i)?.[1] ?? 0);
+export function stealOdds(cfg, lv, bonus = 0) {
+    const base = Math.min(99, cfg.odds[Math.min(10, lv)] + bonus);
+    return cfg.absorb && cfg.stealPenalty > 1 ? Math.round(base / cfg.stealPenalty) : base;
+}
+
 export const gainText = g => (g.from ? `${g.name} Lv.${g.from} → Lv.${g.lv}` : `ได้สกิลใหม่ ${g.name} Lv.${g.lv}`);
 
 // ดูดหินเวทของมอนที่ตาย: ได้สกิลของมัน ได้สกิลเดิมซ้ำเลเวลขึ้น (นับทีละก้อน)
-function absorb(S, p, cfg, say) {
-    const before = new Map();
+// found(n, name) = หินเวทของตัวที่ n มีสกิลนั้นไหม
+function absorb(S, p, cfg, say, found) {
+    const before = new Map(), dropped = new Set();
     const gain = (name, top) => {
         const own = S.skills.get(name) ?? 0;
         if (!before.has(name)) before.set(name, own);
         S.skills.set(name, own ? Math.min(10, Math.max(own + 1, top)) : top);
         S.removed.delete(name);
+        dropped.add(name);
     };
     // ตัวที่โดนช่วงชิงไปแล้ว หินเวทของมันไม่มีสกิลนั้นอีก (ก้อนเดียว)
     const stolen = S.stolen.get(p.name);
     S.stolen.delete(p.name);
     for (let n = 0; n < p.count; n++) {
-        for (const [name, top] of p.skills) if (!(n === 0 && stolen?.has(name))) gain(name, top);
+        for (const [name, top] of p.skills) if (!(n === 0 && stolen?.has(name)) && found(n, name)) gain(name, top);
         if (p.name === cfg.unlockBoss) gain(HUNTING, 1);
     }
     const gains = [...before].map(([name, from]) => ({ name, from, lv: S.skills.get(name) })).filter(g => g.lv > g.from);
-    if (!gains.length) return;
-    S.absorbed.push({ name: p.name, count: p.count, gains });
+    // สกิลที่หินเวทรอบนี้ไม่มีเลยสักก้อน
+    const missed = p.skills.map(s => s[0]).filter(name => !dropped.has(name) && !(p.count === 1 && stolen?.has(name)));
+    for (const name of missed) if (!S.skills.has(name)) S.removed.add(name);   // บอทเติมเข้ารายการเองไม่ได้
+    if (!gains.length && !missed.length) return;
+    S.absorbed.push({ name: p.name, count: p.count, gains, missed });
     for (const g of gains) S.fresh.add(g.name);
-    say(`ดูดหินเวท${p.name}${p.count > 1 ? ` ${p.count} ก้อน` : ''}: ${gains.map(gainText).join(', ')}`);
+    const what = [gains.map(gainText).join(', '), missed.length ? `ไม่มีสกิล ${missed.join(', ')}` : ''].filter(Boolean).join(' · ');
+    say(`ดูดหินเวท${p.name}${p.count > 1 ? ` ${p.count} ก้อน` : ''}: ${what}`);
 }
 
 const holdsQuestFor = (S, cfg, name, i = Infinity) =>
@@ -162,6 +186,7 @@ function applyStatus(S, m, i, cfg, say = () => {}) {
     const block = statusBlock(m.mes);
     if (block === null) return;
     const d = parseFields(block);
+    if (dayOf(d.time) > S.day) S.day = dayOf(d.time);   // วันของเรื่องไม่ย้อนกลับ
     for (const key of STICKY) if (!has(d[key]) && S.fields[key] !== undefined) d[key] = S.fields[key];
     const lv = num(d.lv, S.started ? S.lv : 1);
     if (!S.started) {
@@ -187,14 +212,18 @@ function applyStatus(S, m, i, cfg, say = () => {}) {
     S.absorbed = [];
     if (!cfg.full) return;
     const rare = rareTargets(cfg);
-    for (const p of S.prey) {
+    for (const [at, p] of S.prey.entries()) {
         if (rare.has(p.name)) p.locked = !holdsQuestFor(S, cfg, p.name, i);
         const item = cfg.materials[p.name]?.[0] ?? cfg.stone[0];
         S.items.set(item, (S.items.get(item) ?? 0) + p.count);
         for (const [id, state] of S.quests) {
             if (state.since < i && cfg.quests.find(q => q.id === id)?.kill === p.name) state.kills += p.count;
         }
-        if (cfg.absorb && !p.locked) absorb(S, p, cfg, say);
+        if (cfg.absorb && !p.locked) {
+            // บอส เป้าใบหายาก และคำตอบที่ไม่มีเมล็ดสุ่ม (มาก่อนรุ่นนี้) ได้สกิลแน่นอน
+            const sure = m.seed === undefined || cfg.absorbRate >= 1 || p.boss || rare.has(p.name);
+            absorb(S, p, cfg, say, (n, name) => sure || luck(`${m.seed}|${at}|${p.name}|${n}|${name}`) < cfg.absorbRate);
+        }
     }
     if (!cfg.absorb) return;
     for (const p of S.foes) if (rare.has(p.name)) p.locked = !holdsQuestFor(S, cfg, p.name, i);
@@ -214,9 +243,12 @@ const APPLY = {
             else if (e.pos === S.statusAt) S.fresh.add(ev.name);
         }
         for (const line of e.hunt.lines ?? []) say(line);
+        if (e.hunt.steal) S.stealDay = e.hunt.day ?? S.day;
         for (const s of e.hunt.steal ?? []) {
             S.tried.add(s.foe);
             if (s.taken.length) S.stolen.set(s.foe, new Set(s.taken));
+            // สกิลที่ชิงพลาด บอทเติมเข้ารายการเองไม่ได้
+            for (const name of s.failed ?? []) if (!S.skills.has(name)) S.removed.add(name);
         }
         return true;
     },
@@ -225,7 +257,7 @@ const APPLY = {
         if (!cur || cur >= 10 || S.sp < 1) return false;
         S.skills.set(e.name, cur + 1);
         S.sp -= 1;
-        say(`ใช้ 1 แต้มสกิล อัปเกรด ${e.name} เป็น Lv.${cur + 1}${e.name === HUNTING ? ` (โอกาสช่วงชิง ${cfg.odds[cur + 1]}%)` : ''}`);
+        say(`ใช้ 1 แต้มสกิล อัปเกรด ${e.name} เป็น Lv.${cur + 1}${e.name === HUNTING ? ` (โอกาสช่วงชิง ${stealOdds(cfg, cur + 1)}%)` : ''}`);
         return true;
     },
     sell(S, e, cfg, say) {
@@ -374,7 +406,7 @@ export function compute({ messages, journal = [], cfg, upTo = messages.length - 
         gold: cfg.startGold, potions: cfg.startPotions, items: new Map(),
         job: null, rank: 0, rankProg: 0, quests: new Map(), done: new Map(), posted: new Set(),
         news: [], events: 0, applied: new Set(),
-        foes: [], absorbed: [], tried: new Set(), stolen: new Map(),
+        foes: [], absorbed: [], tried: new Set(), stolen: new Map(), day: 1, stealDay: null,
     };
     const end = messages.length - 1;
     const anchor = new Map();
@@ -450,7 +482,13 @@ export function viewOf(S, messages, cfg) {
     const hunted = messages[S.statusAt]?.hunt?.done ?? null;
     // การ์ดตามมังงะ: ช่วงชิงใช้กับศัตรูที่ยังไม่ตาย และต้องปลดล็อกก่อน
     const unlocked = !cfg.absorb || owned.has(HUNTING);
-    const targets = !cfg.absorb ? S.prey : unlocked ? S.foes.filter(p => hunted || !S.tried.has(p.name)) : [];
+    // ช่วงชิงแบบมีรอบพัก: เหลืออีกกี่วันของเรื่องถึงใช้ได้อีก
+    const weekly = !!cfg.absorb && cfg.stealEvery > 0;
+    const stealWait = weekly && S.stealDay !== null ? Math.max(0, S.stealDay + cfg.stealEvery - S.day) : 0;
+    const targets = !cfg.absorb ? S.prey
+        : !unlocked ? []
+        : weekly ? (hunted || !stealWait ? S.foes : [])
+        : S.foes.filter(p => hunted || !S.tried.has(p.name));
     const prey = targets.filter(p => p.skills.length && !p.locked);
     const v = {
         started: S.started, statusAt: S.statusAt, full: cfg.full,
@@ -458,7 +496,8 @@ export function viewOf(S, messages, cfg) {
         live, prey: live ? prey : [], hunted, canHunt: live && prey.length > 0 && !hunted,
         lockedPrey: live ? [...new Set([...S.prey, ...(unlocked ? S.foes : [])].filter(p => p.locked).map(p => p.name))] : [],
         absorb: !!cfg.absorb, unlocked, absorbed: live ? S.absorbed : [],
-        tried: live ? S.foes.filter(p => S.tried.has(p.name)).map(p => p.name) : [],
+        weekly, stealWait, day: S.day, stealEvery: cfg.stealEvery, stealPenalty: cfg.stealPenalty,
+        tried: live && !weekly ? S.foes.filter(p => S.tried.has(p.name)).map(p => p.name) : [],
         loc: d.loc || '-', time: d.time || '-', mode: d.mode || 'ปกติ', cores: num(d.cores, 0),
         mood: d.mood || '-', dice: has(d.dice) ? d.dice : '', notice: has(d.notice) ? d.notice : '', quest: has(d.quest) ? d.quest : '',
         choices: String(d.choices ?? '').split(/[|｜]/).map(x => x.trim()).filter(has),
@@ -466,7 +505,7 @@ export function viewOf(S, messages, cfg) {
         exp: [S.over.exp ?? pair(d.exp, 0)[0], pair(d.exp, lv * 100)[1] || lv * 100],
         hp: [curOf(S, cfg, 'hp'), maxOf(S, cfg, 'hp')], mp: [curOf(S, cfg, 'mp'), maxOf(S, cfg, 'mp')],
         bond: S.over.bond ?? num(d.bond, 0), franLv: franLv(S),
-        sp: S.sp, skills, odds: cfg.odds[Math.min(10, owned.get(HUNTING) ?? 1)],
+        sp: S.sp, skills, odds: stealOdds(cfg, owned.get(HUNTING) ?? 1),
         gold: S.gold, potions: S.potions, rank: S.rank, rankProg: S.rankProg,
     };
     if (!cfg.full) return v;
@@ -503,16 +542,19 @@ export function viewOf(S, messages, cfg) {
 
 // ---------- ช่วงชิง ----------
 
-export function rollHunt(v, rng = Math.random) {
+export function rollHunt(v, rng = Math.random, only = null) {
     if (!v.canHunt) return null;
     const owned = new Map(v.skills.map(s => [s.name, s.lv]));
     const log = [], rows = [], lines = [], steal = [];
-    for (const p of v.prey) {
+    // only = ชื่อเป้าหมายที่เลือก (ช่วงชิงแบบมีรอบพัก เลือกได้ตัวเดียว)
+    const targets = only ? v.prey.filter(p => p.name === only) : v.weekly ? v.prey.slice(0, 1) : v.prey;
+    if (!targets.length) return null;
+    for (const p of targets) {
         const got = [], missed = [];
         for (const [name, top] of p.skills) {
             const die = Math.min(100, Math.floor(rng() / 0.01) + 1), ok = die <= v.odds, own = owned.get(name) ?? 0;
             const next = Math.max(own ? Math.min(10, own + 1) : 1, top);
-            rows.push([`${v.prey.length > 1 ? `${p.name}: ` : ''}${name} · ทอยได้ ${die} (ต้อง ${v.odds} ลงมา) ${ok ? `✓ ได้ Lv.${next}` : '✗ พลาด'}`, ok]);
+            rows.push([`${targets.length > 1 ? `${p.name}: ` : ''}${name} · ทอยได้ ${die} (ต้อง ${v.odds} ลงมา) ${ok ? `✓ ได้ Lv.${next}` : '✗ พลาด'}`, ok]);
             if (ok) {
                 owned.set(name, next);
                 log.push({ name, lv: next });
@@ -520,11 +562,11 @@ export function rollHunt(v, rng = Math.random) {
             } else missed.push(`${name} (ทอย ${die})`);
         }
         const taken = log.slice(log.length - got.length).map(e => e.name);
-        steal.push({ foe: p.name, taken });
+        steal.push({ foe: p.name, taken, failed: p.skills.map(s => s[0]).filter(n => !owned.has(n)) });
         const lost = v.absorb && got.length ? ` (${p.name}ยังไม่ตาย แต่เสียสกิลนั้นไปแล้ว)` : '';
         lines.push(`ช่วงชิงจาก${p.name} โอกาส ${v.odds}% : ${got.length ? `สำเร็จ ได้ ${got.join(', ')}` : 'ล้มเหลว ไม่ได้สกิลใหม่'}${missed.length ? `, พลาด ${missed.join(', ')}` : ''}${lost}`);
     }
-    return { log, done: { rows }, lines, ts: Date.now(), ...(v.absorb ? { steal } : {}) };
+    return { log, done: { rows }, lines, ts: Date.now(), ...(v.absorb ? { steal, day: v.day } : {}) };
 }
 
 // ---------- กันบอทแต่งผลช่วงชิง ----------
@@ -553,7 +595,7 @@ function madeUp(text, hunt, owned, skills, absorbing) {
 
 // ตัดผลช่วงชิงที่บอทเขียนเองออกจากคำตอบ (ทั้งในเนื้อเรื่องและบรรทัด notice)
 // S = สถานะก่อนคำตอบนี้, own = ผลช่วงชิงที่กดบนคำตอบนี้แล้ว (บอทอาจเขียนต่อหลังกด)
-export function scrubClaims(mes, S, hunt, cfg, own = null) {
+export function scrubClaims(mes, S, hunt, cfg, own = null, seed) {
     const fields = parseFields(statusBlock(mes) ?? '');
     const prey = parsePrey(fields.prey, cfg), foes = cfg.absorb ? parsePrey(fields.foe, cfg) : [];
     const skills = new Set([...monsterSkills(cfg), ...[...prey, ...foes].flatMap(p => p.skills.map(s => s[0])), ...(cfg.absorb ? [HUNTING] : [])]);
@@ -562,11 +604,9 @@ export function scrubClaims(mes, S, hunt, cfg, own = null) {
     const owned = new Map([...S.skills, ...(own?.log ?? []).map(e => [e.name, e.lv])]);
     // การ์ดตามมังงะ: มอนที่ตายในคำตอบนี้ ดาบได้สกิลของมันจริง
     if (cfg.absorb) {
-        const rare = rareTargets(cfg);
-        for (const p of prey) {
-            if (rare.has(p.name) && !holdsQuestFor(S, cfg, p.name)) continue;
-            for (const name of [...p.skills.map(s => s[0]), ...(p.name === cfg.unlockBoss ? [HUNTING] : [])]) owned.set(name, owned.get(name) ?? 1);
-        }
+        const after = structuredClone(S);
+        applyStatus(after, { mes, seed }, Infinity, cfg);
+        for (const [name, lv] of after.skills) if (!owned.has(name)) owned.set(name, lv);
     }
     const fake = text => madeUp(text, result, owned, skills, cfg.absorb);
     const cut = [];
@@ -621,9 +661,13 @@ export function promptText(S, messages, cfg, { reminder = true } = {}) {
         prey && reminder ? 'มอนใน prey ของตาก่อนถูกนับแล้ว ตานี้ใส่ prey เฉพาะมอนที่เพิ่งตายใหม่ ถ้าไม่มีให้เว้นว่าง' : '',
         ...(!cfg.absorb
             ? ['ผลช่วงชิงมีเฉพาะที่แจ้งใน 【ผู้ประกาศ】 ด้านบน ถ้าด้านบนไม่มีแปลว่ายังไม่ได้ช่วงชิง ห้ามเขียนว่าช่วงชิงสำเร็จหรือล้มเหลว ห้ามประกาศว่าได้สกิลจากมอนสเตอร์ สกิลที่ไม่อยู่ในรายการ skills คือยังไม่มี แม้ข้อความก่อนหน้าจะบอกว่าได้']
-            : ['ดาบดูดหินเวทของมอนใน prey เองและได้สกิลของมัน ระบบคิดผลและแจ้งใน 【ผู้ประกาศ】 ด้านบนเท่านั้น ห้ามเขียนเองว่าได้สกิลอะไรหรืออัปเลเวล สกิลที่ไม่อยู่ในรายการ skills คือยังไม่มี',
-                v.unlocked
-                    ? 'ช่วงชิงปลดแล้ว ผลช่วงชิงมีเฉพาะที่แจ้งใน 【ผู้ประกาศ】 ห้ามเขียนผลเอง ระหว่างสู้กับมอนที่ยังไม่ตาย ใส่บรรทัด foe: ชื่อมอน | สกิล:เลเวล ในบล็อกสถานะ'
-                    : `ช่วงชิงยังล็อก ได้จากหินเวทของ${cfg.unlockBoss}เท่านั้น ห้ามให้ใช้ช่วงชิงหรือเขียนว่ามีแล้ว`]),
+            : [`ดาบดูดหินเวทของมอนใน prey เอง${cfg.absorbRate < 1 ? 'และอาจได้สกิลของมัน (บางก้อนไม่มี)' : 'และได้สกิลของมัน'} ระบบคิดผลและแจ้งใน 【ผู้ประกาศ】 ด้านบนเท่านั้น ห้ามเขียนเองว่าได้สกิลอะไรหรืออัปเลเวล สกิลที่ไม่อยู่ในรายการ skills คือยังไม่มี`,
+                ...(!v.unlocked
+                    ? [`ช่วงชิงยังล็อก ได้จากหินเวทของ${cfg.unlockBoss}เท่านั้น ห้ามให้ใช้ช่วงชิงหรือเขียนว่ามีแล้ว`]
+                    : v.weekly
+                        ? [`ช่วงชิงใช้กับมอนหรือคนที่ยังไม่ตายก็ได้ ${v.stealWait ? `รอบนี้ใช้ไปแล้ว ใช้ได้อีกครั้งวันที่ ${v.day + v.stealWait}` : 'ตอนนี้พร้อมใช้'} ผลมีเฉพาะที่แจ้งใน 【ผู้ประกาศ】 ห้ามเขียนผลเอง`,
+                            'ระหว่างสู้ หรือเมื่อผู้เล่นบอกว่าจะเล็งใคร ใส่บรรทัด foe: ชื่อเป้าหมาย | สกิล:เลเวล ในบล็อกสถานะ ถ้าเป็นคนให้สกิล 1-3 อย่างตามอาชีพและนิสัยของเขา',
+                            `บรรทัด time เขียนแบบ "วันที่ N" ตอนนี้วันที่ ${v.day} เรื่องข้ามวันเมื่อไรให้เพิ่มเลข`]
+                        : ['ช่วงชิงปลดแล้ว ผลช่วงชิงมีเฉพาะที่แจ้งใน 【ผู้ประกาศ】 ห้ามเขียนผลเอง ระหว่างสู้กับมอนที่ยังไม่ตาย ใส่บรรทัด foe: ชื่อมอน | สกิล:เลเวล ในบล็อกสถานะ'])]),
     ].filter(Boolean).join('\n');
 }

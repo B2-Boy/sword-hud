@@ -44,7 +44,7 @@ const journal = () => ctx().chatMetadata[KEY]?.journal ?? [];
 const persist = () => ctx().saveChat();
 const adapt = m => ({
     isUser: !!m.is_user, isSystem: !!m.is_system, isNarrator: m.extra?.type === 'narrator', mes: m.mes ?? '',
-    hunt: readData(m).sword_hunt ?? null, statusTs: readData(m).status_ts ?? 0, anchors: m[IDS] ?? [],
+    hunt: readData(m).sword_hunt ?? null, seed: readData(m).seed, statusTs: readData(m).status_ts ?? 0, anchors: m[IDS] ?? [],
 });
 
 function snapshot(upTo) {
@@ -57,6 +57,14 @@ function view() {
 }
 const isForm = v => !v.started && ctx().chat.length === 1 && START.test(ctx().chat[0].mes);
 
+// เมล็ดสุ่มของหินเวท: ใส่ครั้งเดียวตอนคำตอบมาถึง เก็บไว้กับคำตอบ (แยกทุก swipe) คิดใหม่กี่รอบก็ได้ผลเดิม
+// คำตอบที่มาก่อนรุ่นนี้ไม่มีเมล็ด จึงได้สกิลแน่นอนเหมือนเดิม ไม่ย้อนแก้ของเก่า
+function sow(i) {
+    const m = ctx().chat[i];
+    if (!m || m.is_user || m.is_system || !isSwordChat() || readData(m).seed !== undefined) return;
+    writeData(m, { seed: Math.random().toString(36).slice(2, 10) });
+}
+
 // บอทบางครั้งประกาศผลช่วงชิงเองก่อนระบบจะทอย: ตัดออกจากคำตอบ ของเดิมเก็บไว้ใน sword_cut
 function scrub(i) {
     const c = ctx(), m = c.chat[i];
@@ -66,7 +74,7 @@ function scrub(i) {
     const S = compute({ messages, journal: journal(), cfg, upTo: i - 1 });
     if (!S.started) return;
     const prev = messages.slice(0, i).findLast(x => !x.isUser && !x.isSystem && !x.isNarrator);
-    const { text, cut } = scrubClaims(m.mes, S, prev?.hunt ?? null, cfg, readData(m).sword_hunt ?? null);
+    const { text, cut } = scrubClaims(m.mes, S, prev?.hunt ?? null, cfg, readData(m).sword_hunt ?? null, readData(m).seed);
     if (!cut.length) return;
     writeData(m, { sword_cut: cut });
     m.mes = text;
@@ -117,9 +125,9 @@ const act = {
         badge();
         return true;
     },
-    hunt() {
+    hunt(only) {
         const { v } = view();
-        const result = rollHunt(v);
+        const result = rollHunt(v, Math.random, only);
         if (!result) {
             toastr.info(v.absorb ? 'ช้าไป การต่อสู้นั้นผ่านไปแล้ว' : 'ช้าไป ซากของเป้าหมายสลายไปแล้ว');
             paint();
@@ -265,7 +273,9 @@ function refresh() {
         if (v.started && seen && win.hidden) unseen = true;
         // ได้สกิลจากหินเวทตอนหน้าต่างปิดอยู่: เด้งบอกหนึ่งครั้ง
         if (v.started && seen && win.hidden && v.absorbed?.length) {
-            toastr.success(v.absorbed.flatMap(a => a.gains.map(gainText)).join(' · '), '✨ ดูดหินเวท');
+            const gains = v.absorbed.flatMap(a => a.gains.map(gainText));
+            if (gains.length) toastr.success(gains.join(' · '), '✨ ดูดหินเวท');
+            else toastr.info('หินเวทรอบนี้ไม่มีสกิล', '✨ ดูดหินเวท');
         }
         if (seen && !busy.requesting && ui.msg !== 'ได้สถานะใหม่แล้ว') ui.msg = '';
         seen = key;
@@ -416,7 +426,10 @@ function init() {
         setTimeout(() => scrub(ctx().chat.findLastIndex(m => !m.is_user && !m.is_system)), 40);
         later();
     });
-    eventSource.on(eventTypes.MESSAGE_RECEIVED, index => scrub(Number(index)));
+    eventSource.on(eventTypes.MESSAGE_RECEIVED, index => {
+        sow(Number(index));
+        scrub(Number(index));
+    });
     for (const name of ['GENERATION_STARTED', 'GENERATION_ENDED', 'GENERATION_STOPPED', 'MESSAGE_RECEIVED',
         'MESSAGE_SWIPED', 'MESSAGE_DELETED', 'MESSAGE_EDITED', 'MESSAGE_UPDATED']) {
         eventSource.on(eventTypes[name], later);

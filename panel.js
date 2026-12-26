@@ -46,7 +46,7 @@ function header({ v, cfg }) {
     return div('hd', face,
         div('grow',
             div('nm', cfg.stages[v.stage]?.[1] ?? ''),
-            div('muted', `โหมด${v.mode} · ช่วงชิง ${v.unlocked ? `${v.odds}%` : '🔒'}`),
+            div('muted', `โหมด${v.mode} · ช่วงชิง ${!v.unlocked ? '🔒' : v.stealWait ? `⏳ อีก ${v.stealWait} วัน` : `${v.odds}%`}`),
             h('div', { class: 'muted', id: 'loc' }, `📍 ${v.loc} · ${v.time}`)),
         div('lv', h('small', null, 'LEVEL'), String(v.lv)));
 }
@@ -64,6 +64,12 @@ function mainScreen(w, ctx) {
     if (v.absorbed.length) w.append(absorbBox(ctx));
     if (v.prey.length) w.append(huntBox(ctx));
     else if (v.tried.length) w.append(div('nt', `ใช้ช่วงชิงกับ${v.tried.join(', ')}ในการต่อสู้นี้ไปแล้ว`));
+    if (v.weekly && v.unlocked && !v.hunted) {
+        if (v.stealWait) w.append(div('nt', `⏳ ช่วงชิงใช้ได้อีกครั้งวันที่ ${v.day + v.stealWait} (อีก ${v.stealWait} วัน)`));
+        else if (!v.prey.length) {
+            w.append(div('aim', button('wide', '🎯 เล็งช่วงชิงคนหรือมอนตรงหน้า', () => act.setInput('(อาจารย์เล็งคนตรงหน้าเป็นเป้าช่วงชิง แต่ยังไม่ได้ใช้)'))));
+        }
+    }
     if (v.lockedPrey?.length) w.append(div('nt', `🔒 ${v.lockedPrey.join(', ')}: ${v.absorb ? 'ได้สกิลเฉพาะตอนถือเควสต์ใบประกาศหายาก' : 'ชิงสกิลได้เฉพาะตัวที่ล้มตอนถือเควสต์ใบประกาศหายาก'}`));
     w.append(div('bars', bar('HP ฟราน', v.hp[0], v.hp[1], '#e0656f'), bar('MP ดาบ', v.mp[0], v.mp[1], '#5aaefc')));
     if (cfg.full) w.append(jobCard(ctx));
@@ -90,6 +96,7 @@ function absorbBox({ v }) {
     box.append(div('ht', '✨ ดูดหินเวทแล้ว'));
     for (const a of v.absorbed) {
         box.append(div('hn', `${a.name}${a.count > 1 ? ` x${a.count}` : ''}`), ...a.gains.map(g => div('rr ok', gainText(g))));
+        if (a.missed?.length) box.append(div('rr no', `หินเวทไม่มีสกิล ${a.missed.join(', ')}`));
     }
     return box;
 }
@@ -97,27 +104,34 @@ function absorbBox({ v }) {
 function huntBox({ v, ui, act }) {
     const box = h('div', { class: 'hunt', id: 'hunt' });
     const names = v.prey.map(p => `${p.name}${p.count > 1 ? ` x${p.count}` : ''}${p.boss ? ' (บอส)' : ''}`).join(', ');
-    box.append(div('ht', v.absorb ? `⚔️ กำลังสู้: ${names}` : `🎯 ล้มได้: ${names}`));
+    const title = !v.absorb ? '🎯 ล้มได้' : v.weekly ? '🎯 เป้าหมาย' : '⚔️ กำลังสู้';
+    box.append(div('ht', `${title}: ${names}`));
     if (v.hunted) {
         box.append(div('hn', 'ช่วงชิงไปแล้ว'), ...v.hunted.rows.map(([text, ok]) => div(`rr ${ok ? 'ok' : 'no'}`, text)),
             div('hn', 'บอทรู้ผลแล้ว พิมพ์ตาต่อไปได้เลย'));
         return box;
     }
-    box.append(div('chips', v.prey.flatMap(p => p.skills.map(([name, lv]) => h('span', { class: 'chip' }, `${name} Lv.${lv}`)))),
-        div('two', button('', `⚔️ ช่วงชิงสกิล · โอกาส ${v.odds}%`, () => {
-            if (ui.spinning || !act.hunt()) return;
-            // ผลทอยบันทึกแล้ว แอนิเมชันแค่ถ่วงเวลาก่อนเปิดเผย
-            ui.spinning = true;
-            const spin = div('spin', '…');
-            box.replaceChildren(div('ht', 'กำลังช่วงชิง...'), spin);
-            const tick = setInterval(() => { spin.textContent = 1 + Math.floor(Math.random() * 100); }, 70);
-            setTimeout(() => {
-                clearInterval(tick);
-                ui.spinning = false;
-                act.update();
-            }, 900);
-        })),
-        div('hn', v.absorb ? 'ดึงจากตัวที่ยังไม่ตาย ได้แล้วมันจะเสียสกิลนั้น ลองได้ครั้งเดียวต่อการต่อสู้' : 'ทอยแยกทีละสกิล · ได้เลเวลตามแรงก์มอน · กดได้ครั้งเดียว'));
+    const steal = (label, only) => div('two', button('', `⚔️ ${label} · โอกาส ${v.odds}%`, () => {
+        if (ui.spinning || !act.hunt(only)) return;
+        // ผลทอยบันทึกแล้ว แอนิเมชันแค่ถ่วงเวลาก่อนเปิดเผย
+        ui.spinning = true;
+        const spin = div('spin', '…');
+        box.replaceChildren(div('ht', 'กำลังช่วงชิง...'), spin);
+        const tick = setInterval(() => { spin.textContent = 1 + Math.floor(Math.random() * 100); }, 70);
+        setTimeout(() => {
+            clearInterval(tick);
+            ui.spinning = false;
+            act.update();
+        }, 900);
+    }));
+    box.append(div('chips', v.prey.flatMap(p => p.skills.map(([name, lv]) => h('span', { class: 'chip' }, `${v.prey.length > 1 ? `${p.name} · ` : ''}${name} Lv.${lv}`)))));
+    // มีรอบพัก: ได้ครั้งเดียว จึงต้องเลือกเป้าหมายเดียว
+    if (v.weekly && v.prey.length > 1) box.append(...v.prey.map(p => steal(`ช่วงชิงจาก${p.name}`, p.name)));
+    else box.append(steal('ช่วงชิงสกิล'));
+    const every = v.stealEvery === 7 ? 'สัปดาห์ละครั้ง' : `${v.stealEvery} วันครั้ง`;
+    box.append(div('hn', !v.absorb ? 'ทอยแยกทีละสกิล · ได้เลเวลตามแรงก์มอน · กดได้ครั้งเดียว'
+        : v.weekly ? `ไม่ต้องฆ่า ใช้กับคนก็ได้ · ${every}${v.stealPenalty > 1 ? ` · โอกาสหาร ${v.stealPenalty} เพราะไม่ใช่การฆ่า` : ''}`
+        : 'ดึงจากตัวที่ยังไม่ตาย ได้แล้วมันจะเสียสกิลนั้น ลองได้ครั้งเดียวต่อการต่อสู้'));
     return box;
 }
 
