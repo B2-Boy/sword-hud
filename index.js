@@ -62,6 +62,7 @@ const isForm = v => !v.started && ctx().chat.length === 1 && START.test(ctx().ch
 function sow(i) {
     const m = ctx().chat[i];
     if (!m || m.is_user || m.is_system || !isSwordChat() || readData(m).seed !== undefined) return;
+    if (!(makeCfg(cardCfg()).absorbRate < 1)) return;   // การ์ดที่ไม่สุ่มไม่ใส่เมล็ด เปลี่ยนเป็นการ์ดใหม่ทีหลังก็ไม่ย้อนทอยของเก่า
     writeData(m, { seed: Math.random().toString(36).slice(2, 10) });
 }
 
