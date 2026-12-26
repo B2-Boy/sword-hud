@@ -77,9 +77,6 @@ section.on{display:block}
 .ladder span.now{border:1px solid #f1d58a;background:#f1d58a;color:#241c05;font-weight:700}
 .qs{padding:10px 14px 0;font-size:13px}
 .qs b{color:#f1d58a;margin-right:6px}
-.ch{padding:10px 14px 4px;display:flex;flex-direction:column;gap:8px}
-.ch button{min-height:44px;text-align:left;padding:6px 12px;border-radius:9px;border:1px solid #6b5a36;background:#222434;font-size:13px}
-.ch button:active{background:#3a3013}
 .toast{padding:6px 14px 8px;font-size:12px;color:#9fe0a8}
 .hunt{margin:0 14px 10px;padding:10px;border:1px solid #c8593f;border-radius:10px;background:#2a1714}
 .ht{font-weight:700;color:#ffb199;margin-bottom:8px}

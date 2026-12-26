@@ -87,9 +87,6 @@ function mainScreen(w, ctx) {
     const active = v.quests?.filter(q => q.active) ?? [];
     if (v.quest) w.append(div('qs', h('b', null, 'ภารกิจ'), v.quest));
     if (active.length) w.append(div('qs', h('b', null, 'เควสต์'), active.map(q => `${q.name} ${q.have}/${q.n}`).join(' · ')));
-    if (v.choices.length) {
-        w.append(h('div', { class: 'ch', id: 'ch' }, v.choices.map(c => button('', `▸ ${c}`, () => act.setInput(c)))));
-    }
 }
 
 function absorbBox({ v }) {
