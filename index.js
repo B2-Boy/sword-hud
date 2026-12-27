@@ -2,7 +2,7 @@
 import { makeCfg, compute, viewOf, promptText, rollHunt, scrubClaims, statusBlock, parseFields, lastBot, clean, has, gainText } from './engine.js';
 import { renderPanel } from './panel.js';
 import { runForm } from './form.js';
-import { swordFace, PANEL_CSS, FORM_CSS } from './assets.js';
+import { SWORD_SVG, PANEL_CSS, FORM_CSS } from './assets.js';
 
 const KEY = 'sword_hud';
 const IDS = 'sword_hud_ids';
@@ -21,7 +21,7 @@ const busy = { get generating() { return document.body.dataset.generating === 't
 
 function settings() {
     const all = ctx().extensionSettings;
-    all[KEY] ??= { side: 'right', y: null, hidden: false, image: '' };
+    all[KEY] ??= { side: 'right', y: null, hidden: false };
     return all[KEY];
 }
 function card() {
@@ -156,16 +156,6 @@ const act = {
         Object.assign(ui, { msg: '' }, patch);
         paint();
     },
-    image(link) {
-        const url = link.trim();
-        if (url && !/^(https?:\/\/|data:image\/)\S+$/i.test(url)) return toastr.warning('ลิงก์ต้องขึ้นต้นด้วย https://', 'รูปดาบ');
-        settings().image = url;
-        ctx().saveSettingsDebounced();
-        brokenImage = '';
-        drawFace();
-        Object.assign(ui, { screen: null, draft: null, msg: url ? 'เปลี่ยนรูปดาบแล้ว' : 'กลับไปใช้รูปดาบเดิมแล้ว' });
-        paint();
-    },
     screen(name) {
         Object.assign(ui, { screen: name, pick: null, draft: null, msg: '' });
         paint();
@@ -246,24 +236,17 @@ function paint(known) {
     win.querySelector('.sword-hud-edit').hidden = !v.started;
     win.querySelector('.sword-hud-refresh').hidden = isForm(v) || !ctx().chat.length;
     if (!v.started) return paintOther(isForm(v));
-    const image = settings().image ?? '';
-    const key = JSON.stringify([v, cfg.version, busy.generating, busy.requesting, ui, image]);
+    const key = JSON.stringify([v, cfg.version, busy.generating, busy.requesting, ui]);
     if (painted === key) return;
     const fresh = !painted.startsWith('{');
     painted = key;
-    renderPanel(root, { v, cfg, ui, act, busy, image, imageFailed });
+    renderPanel(root, { v, cfg, ui, act, busy });
     if (fresh) toTop();
 }
 
-let brokenImage = '';
-// รูปเสีย: บอกครั้งเดียวต่อลิงก์ (แชทเฮดกับหน้าต่างใช้รูปเดียวกัน)
-function imageFailed(url) {
-    if (brokenImage === url) return;
-    brokenImage = url;
-    toastr.warning('โหลดรูปจากลิงก์นี้ไม่ได้ ใช้รูปดาบเดิมแทน ลองเช็กว่าเป็นลิงก์ไฟล์รูปโดยตรง', 'รูปดาบ');
-}
 function drawFace() {
-    swordFace(head.querySelector('.sword-hud-face'), settings().image, imageFailed);
+    const face = head.querySelector('.sword-hud-face');
+    face.innerHTML = SWORD_SVG;
 }
 
 function badge(known) {
