@@ -1,5 +1,5 @@
 // ภาพดาบ (วาดใหม่ทั้งหมด) และสไตล์ของหน้าต่าง
-export const SWORD_SVG = "<svg viewBox=\"0 0 64 64\" aria-label=\"ดาบ\">\n      <g transform=\"rotate(45 32 32)\">\n        <g class=\"st\" id=\"s0\">\n          <path d=\"M32 6L36 13V41H28V13Z\" fill=\"#8d93a1\"/>\n          <path d=\"M32 11V38\" stroke=\"#c3c9d6\" stroke-width=\"1.4\"/>\n          <rect x=\"22\" y=\"41\" width=\"20\" height=\"4\" rx=\"1\" fill=\"#7d6a45\"/>\n          <rect x=\"29.5\" y=\"45\" width=\"5\" height=\"12\" fill=\"#5a3f2a\"/>\n        </g>\n        <g class=\"st\" id=\"s1\">\n          <path d=\"M32 3L37 11V41H27V11Z\" fill=\"#c9d1de\"/>\n          <path d=\"M32 3V41H27V11Z\" fill=\"#9ea8b8\"/>\n          <path d=\"M32 11V38\" stroke=\"#6fc3ff\" stroke-width=\"1.6\"/>\n          <rect x=\"20\" y=\"41\" width=\"24\" height=\"5\" rx=\"2\" fill=\"#c8a45a\"/>\n          <rect x=\"29\" y=\"46\" width=\"6\" height=\"11\" fill=\"#3c3f63\"/>\n          <circle cx=\"32\" cy=\"59\" r=\"3.5\" fill=\"#c8a45a\"/>\n        </g>\n        <g class=\"st\" id=\"s2\">\n          <path d=\"M32 1L39 12L36 41H28L25 12Z\" fill=\"#bfe9ff\"/>\n          <path d=\"M32 9V36M29 16L35 21M29 26L35 31\" stroke=\"#1f8fd1\" stroke-width=\"1.8\" fill=\"none\"/>\n          <path d=\"M17 36Q32 50 47 36Q44 48 32 47Q20 48 17 36Z\" fill=\"#d9bd74\"/>\n          <rect x=\"29\" y=\"46\" width=\"6\" height=\"11\" fill=\"#27365c\"/>\n          <circle cx=\"32\" cy=\"44\" r=\"3\" fill=\"#5fe0ff\"/>\n          <circle cx=\"32\" cy=\"59\" r=\"3.5\" fill=\"#d9bd74\"/>\n        </g>\n        <g class=\"st\" id=\"s3\">\n          <path d=\"M32 0L40 12L36 41H28L24 12Z\" fill=\"#fff3c4\"/>\n          <path d=\"M32 7V37\" stroke=\"#e0a52b\" stroke-width=\"2.4\"/>\n          <path d=\"M28 40L12 30L18 41L10 42L20 47L29 45Z\" fill=\"#f1d58a\"/>\n          <path d=\"M36 40L52 30L46 41L54 42L44 47L35 45Z\" fill=\"#f1d58a\"/>\n          <rect x=\"29\" y=\"45\" width=\"6\" height=\"12\" fill=\"#7a2f3d\"/>\n          <circle cx=\"32\" cy=\"42\" r=\"4\" fill=\"#ff7a59\"/>\n          <circle cx=\"32\" cy=\"59\" r=\"4\" fill=\"#f1d58a\"/>\n        </g>\n      </g>\n    </svg>";
+export const SWORD_SVG = "<svg viewBox=\"0 0 64 64\" aria-label=\"ดาบ\">\n      <g transform=\"rotate(45 32 32)\">\n        <g>\n          <path d=\"M32 6L36 13V41H28V13Z\" fill=\"#8d93a1\"/>\n          <path d=\"M32 11V38\" stroke=\"#c3c9d6\" stroke-width=\"1.4\"/>\n          <rect x=\"22\" y=\"41\" width=\"20\" height=\"4\" rx=\"1\" fill=\"#7d6a45\"/>\n          <rect x=\"29.5\" y=\"45\" width=\"5\" height=\"12\" fill=\"#5a3f2a\"/>\n        </g>\n      </g>\n    </svg>";
 export const PANEL_CSS = `
 :host{font-family:'Noto Sans Thai',Sarabun,system-ui,sans-serif;color:#e8e2d4;font-size:14px;line-height:1.5}
 *{box-sizing:border-box}
@@ -16,8 +16,6 @@ h1{margin:0;font-size:19px;color:#f1d58a}
 .hd{display:flex;gap:12px;align-items:center;padding:12px 14px}
 .face{width:60px;height:60px;flex:none;border-radius:10px;border:1px solid #8a7440;background:radial-gradient(circle,#2f3550,#12131d 72%)}
 .face svg{width:100%;height:100%}
-.face g.st{display:none}
-.face g.st.on{display:block}
 .grow{flex:1;min-width:0}
 .nm{font-size:16px;font-weight:700;color:#f1d58a}
 .lv{text-align:center;color:#f1d58a;font-size:24px;font-weight:700;line-height:1.1}
@@ -58,9 +56,6 @@ section.on{display:block}
 .mon b{flex:1;min-width:120px;font-weight:600}
 .core{font-size:12px;padding:2px 9px;border-radius:20px;border:1px dashed #555064;color:#77728a}
 .core.got{border:1px solid #b48cff;color:#e4d6ff;background:#2b2045}
-.stage{border-left:2px solid #33301f;padding:6px 0 6px 14px;color:#77728a}
-.stage.done{border-left-color:#f1d58a;color:#e8e2d4}
-.stage small{display:block;font-size:11px}
 .title{margin:10px 0 6px;font-weight:700}
 .item{display:flex;gap:10px;align-items:center;padding:6px 8px 6px 10px;border-radius:10px;background:#222434;border:1px solid #3b3d50;margin-bottom:8px;min-height:58px}
 .item.hl{border-color:#9fe0a8}

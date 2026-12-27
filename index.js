@@ -244,10 +244,9 @@ function paint(known) {
     if (fresh) toTop();
 }
 
-function drawFace(stage) {
+function drawFace() {
     const face = head.querySelector('.sword-hud-face');
     face.innerHTML = SWORD_SVG;
-    face.querySelector(`#s${Math.min(3, stage)}`)?.classList.add('on');
 }
 
 function badge(known) {
@@ -283,7 +282,7 @@ function refresh() {
         paint(current);
         if (form && !settings().hidden) openWin();
     } else paint(current);
-    drawFace(v.stage ?? 0);
+    drawFace();
     badge(v);
     place();
 }

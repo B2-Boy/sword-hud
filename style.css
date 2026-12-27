@@ -2,8 +2,6 @@
 #sword-hud-head[hidden], #sword-hud-win[hidden] { display: none; }
 #sword-hud-head.drag { transition: none; }
 #sword-hud-head .sword-hud-face, #sword-hud-head svg { display: block; width: 100%; height: 100%; }
-#sword-hud-head g.st { display: none; }
-#sword-hud-head g.st.on { display: block; }
 #sword-hud-head .sword-hud-badge { position: absolute; top: -4px; right: -4px; min-width: 20px; height: 20px; border-radius: 10px; background: #e5484d; color: #fff; font: 700 13px/20px sans-serif; font-style: normal; }
 #sword-hud-head .sword-hud-badge:empty { display: none; }
 #sword-hud-win { position: fixed; z-index: 2999; right: 8px; width: min(380px, calc(100vw - 16px)); display: flex; flex-direction: column; overflow: hidden; overflow: clip; border: 1px solid #6a5f3a; border-radius: 14px; background: #161826; box-shadow: 0 12px 40px #000e; }

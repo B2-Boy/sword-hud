@@ -2,7 +2,7 @@
 import { PANEL_CSS, SWORD_SVG } from './assets.js';
 import { HUNTING, RANKS, APTS, money, monsterSkills, gainText } from './engine.js';
 
-const TABS = ['ดาบ', 'ฟราน', 'สกิล', 'ร่าง', 'กระเป๋า', 'กิลด์'];
+const TABS = ['ดาบ', 'ฟราน', 'สกิล', 'กระเป๋า', 'กิลด์'];
 const APT_COLORS = ['#f1d58a', '#9fe0a8', '#b48cff', '#e0656f'];
 
 function h(tag, props, ...kids) {
@@ -42,10 +42,9 @@ export function renderPanel(root, ctx) {
 function header({ v, cfg }) {
     const face = div('face');
     face.innerHTML = SWORD_SVG;
-    face.querySelector(`#s${Math.min(3, v.stage)}`)?.classList.add('on');
     return div('hd', face,
         div('grow',
-            div('nm', cfg.stages[v.stage]?.[1] ?? ''),
+            div('nm', cfg.stages[0]?.[1] ?? ''),
             div('muted', `โหมด${v.mode} · ช่วงชิง ${!v.unlocked ? '🔒' : v.stealWait ? `⏳ อีก ${v.stealWait} วัน` : `${v.odds}%`}`),
             h('div', { class: 'muted', id: 'loc' }, `📍 ${v.loc} · ${v.time}`)),
         div('lv', h('small', null, 'LEVEL'), String(v.lv)));
@@ -75,7 +74,7 @@ function mainScreen(w, ctx) {
     if (v.sword && v.sword[0] < v.sword[1]) w.append(repairRow(ctx));
     if (cfg.full) w.append(jobCard(ctx));
 
-    const sections = [tabSword, tabFran, tabSkills, tabStages, tabBag, tabGuild];
+    const sections = [tabSword, tabFran, tabSkills, tabBag, tabGuild];
     w.append(h('nav', null, TABS.map((name, i) => button(ui.tab === i ? 'on' : '', name, () => act.tab(i)))));
     sections.forEach((fill, i) => {
         const section = h('section', { id: `p${i}`, class: ui.tab === i ? 'on' : '' });
@@ -197,15 +196,6 @@ function skillRow(x, { v, ui, act }) {
     return div(open ? 'sk open' : 'sk', top, more);
 }
 
-function tabStages(s, { v, cfg }) {
-    cfg.stages.forEach(([at, name, note], i) => {
-        const done = v.lv >= at, hide = i === cfg.stages.length - 1 && !done;
-        s.append(div(done ? 'stage done' : 'stage', h('b', null, `Lv ${at} · ${hide ? '???' : name}`), h('small', null, hide ? 'ยังไม่มีใครรู้' : note)));
-    });
-    const next = cfg.stages.find(([at]) => v.lv < at);
-    if (next) s.append(bar('ถึงร่างถัดไป (Lv)', v.lv, next[0], '#b48cff'));
-}
-
 function tabBag(s, { v, cfg, act }) {
     s.append(div('row', div('title', 'ของจากมอน'), h('span', { class: 'gold' }, money(v.gold))));
     if (!v.items.length) s.append(div('muted', 'ยังไม่มีของ ล้มมอนแล้วของจะเข้ากระเป๋าเอง'));
@@ -299,7 +289,7 @@ function jobScreen(w, { v, cfg, ui, act }) {
         locked.length ? div('muted', 'ยังล็อกอยู่ ล่าสกิลให้ครบแล้วค่อยมาเปลี่ยน') : null,
         locked.map(card),
         button('main-btn', !picked ? 'ยังไม่มีอาชีพอื่นที่เปลี่ยนได้' : change ? `เปลี่ยนเป็น${picked.name} (${money(fee)})` : `ยืนยันอาชีพ${picked.name}`,
-            () => act.run({ t: 'job', job: picked.id }, `ฟรานเป็น${picked.name}แล้ว`, { screen: null, tab: 5 }), !picked || v.gold < fee),
+            () => act.run({ t: 'job', job: picked.id }, `ฟรานเป็น${picked.name}แล้ว`, { screen: null, tab: 4 }), !picked || v.gold < fee),
         div('muted', change && v.gold < fee ? `เงินไม่พอ ต้องมี ${money(fee)} (มี ${money(v.gold)})` : `เปลี่ยนภายหลังได้ที่กิลด์ ค่าธรรมเนียม ${money(cfg.jobFee)}`)));
 }
 
