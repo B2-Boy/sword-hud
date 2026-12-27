@@ -1,4 +1,19 @@
 // ภาพดาบ (วาดใหม่ทั้งหมด) และสไตล์ของหน้าต่าง
+/** รูปดาบ: ใช้รูปจากลิงก์ที่ผู้เล่นใส่เอง ไม่มีลิงก์หรือโหลดไม่ได้ใช้รูปวาดเดิม */
+export function swordFace(el, url, onFail) {
+    const key = url || '';
+    if (el.dataset.src === key && el.firstChild) return;   // รูปเดิมอยู่แล้ว ไม่โหลดซ้ำให้กะพริบ
+    el.dataset.src = key;
+    if (!key) { el.innerHTML = SWORD_SVG; return; }
+    const img = document.createElement('img');
+    img.alt = 'ดาบ';
+    img.draggable = false;
+    img.referrerPolicy = 'no-referrer';
+    img.addEventListener('error', () => { el.innerHTML = SWORD_SVG; onFail?.(key); });
+    img.src = key;
+    el.replaceChildren(img);
+}
+
 export const SWORD_SVG = "<svg viewBox=\"0 0 64 64\" aria-label=\"ดาบ\">\n      <g transform=\"rotate(45 32 32)\">\n        <g>\n          <path d=\"M32 6L36 13V41H28V13Z\" fill=\"#8d93a1\"/>\n          <path d=\"M32 11V38\" stroke=\"#c3c9d6\" stroke-width=\"1.4\"/>\n          <rect x=\"22\" y=\"41\" width=\"20\" height=\"4\" rx=\"1\" fill=\"#7d6a45\"/>\n          <rect x=\"29.5\" y=\"45\" width=\"5\" height=\"12\" fill=\"#5a3f2a\"/>\n        </g>\n      </g>\n    </svg>";
 export const PANEL_CSS = `
 :host{font-family:'Noto Sans Thai',Sarabun,system-ui,sans-serif;color:#e8e2d4;font-size:14px;line-height:1.5}
@@ -15,7 +30,11 @@ h1{margin:0;font-size:19px;color:#f1d58a}
 .ghost-btn{min-height:44px;min-width:60px;flex:none;padding:0 10px;border-radius:9px;border:1px solid #4a4a5e;background:#2a2c3c;font-weight:600;font-size:12px}
 .hd{display:flex;gap:12px;align-items:center;padding:12px 14px}
 .face{width:60px;height:60px;flex:none;border-radius:10px;border:1px solid #8a7440;background:radial-gradient(circle,#2f3550,#12131d 72%)}
-.face svg{width:100%;height:100%}
+.face svg,.face img{display:block;width:100%;height:100%}
+.face img{object-fit:contain;border-radius:9px}
+.face-btn{position:relative;flex:none;margin:0;padding:0;background:none;border:0}
+.face-btn i{position:absolute;right:-5px;bottom:-5px;width:22px;height:22px;border-radius:50%;border:1px solid #8a7440;background:#2e2712;font-size:11px;font-style:normal;line-height:20px;text-align:center}
+.shot{align-self:center;width:180px;height:180px}
 .grow{flex:1;min-width:0}
 .nm{font-size:16px;font-weight:700;color:#f1d58a}
 .lv{text-align:center;color:#f1d58a;font-size:24px;font-weight:700;line-height:1.1}

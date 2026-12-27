@@ -1,5 +1,5 @@
 // หน้าจอของหน้าต่างสถานะ: วาดใหม่ทั้งหน้าจากข้อมูลที่ engine คำนวณให้
-import { PANEL_CSS, SWORD_SVG } from './assets.js';
+import { PANEL_CSS, swordFace } from './assets.js';
 import { HUNTING, RANKS, APTS, money, monsterSkills, gainText } from './engine.js';
 
 const TABS = ['ดาบ', 'ฟราน', 'สกิล', 'กระเป๋า', 'กิลด์'];
@@ -32,17 +32,18 @@ export function renderPanel(root, ctx) {
     root.innerHTML = `<style>${PANEL_CSS}</style>`;
     const w = div('w');
     root.append(w);
-    const screens = { job: jobScreen, fuse: fuseScreen, edit: editScreen };
+    const screens = { job: jobScreen, fuse: fuseScreen, edit: editScreen, image: imageScreen };
     (screens[ctx.ui.screen] ?? mainScreen)(w, ctx);
     if (ctx.ui.msg) w.append(div('toast', ctx.ui.msg));
 }
 
 // ---------- หน้าหลัก ----------
 
-function header({ v, cfg }) {
+function header({ v, cfg, act, image, imageFailed }) {
     const face = div('face');
-    face.innerHTML = SWORD_SVG;
-    return div('hd', face,
+    swordFace(face, image, imageFailed);
+    const change = h('button', { type: 'button', class: 'face-btn', title: 'เปลี่ยนรูปดาบ', 'aria-label': 'เปลี่ยนรูปดาบ', onclick: () => act.screen('image') }, face, h('i', null, '🖼'));
+    return div('hd', change,
         div('grow',
             div('nm', cfg.stages[0]?.[1] ?? ''),
             div('muted', `โหมด${v.mode} · ช่วงชิง ${!v.unlocked ? '🔒' : v.stealWait ? `⏳ อีก ${v.stealWait} วัน` : `${v.odds}%`}`),
@@ -324,6 +325,19 @@ function fuseScreen(w, { v, cfg, ui, act }) {
             div('muted', `มีสูตรลับอีก ${secret} สูตร ล่าสกิลให้ครบจะโผล่เอง`)));
     }
     page.append(div('muted', 'หลอมแล้วบอทจะรู้ว่าดาบมีสกิลใหม่ในตาถัดไป'));
+}
+
+function imageScreen(w, { ui, act, image, imageFailed }) {
+    ui.draft ??= { url: image };
+    const shot = div('face shot');
+    swordFace(shot, image, imageFailed);
+    const input = h('input', { type: 'url', 'aria-label': 'ลิงก์รูปดาบ', placeholder: 'https://files.catbox.moe/xxxxxx.png', autocomplete: 'off', value: ui.draft.url, oninput: e => { ui.draft.url = e.target.value; } });
+    w.append(div('page', back(act),
+        div('', div('muted', 'รูปบนแชทเฮดและหน้าต่าง'), h('h1', null, 'รูปดาบ')),
+        shot,
+        input,
+        div('muted', 'อัปรูปขึ้น catbox.moe แล้ววางลิงก์ไฟล์ (ลงท้าย .png .jpg .webp หรือ .gif) รูปสี่เหลี่ยมจัตุรัสพื้นโปร่งใสจะพอดีที่สุด ลิงก์เก็บไว้ในเครื่องนี้ ไม่ติดไปกับการ์ด'),
+        div('two-btn', button('ghost-btn', 'ใช้รูปเดิม', () => act.image('')), button('main-btn', 'บันทึก', () => act.image(input.value)))));
 }
 
 function editScreen(w, { v, cfg, ui, act }) {
