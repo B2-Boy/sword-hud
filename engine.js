@@ -59,8 +59,11 @@ export const DEFAULT_CFG = {
 export function makeCfg(card) {
     const c = card ?? {};
     // การ์ดตามมังงะ (absorb) ไม่มีช่วงชิงแล้ว (การ์ดใส่ steal: true ถ้าจะเอากลับ) และดาบมีวิชาดาบติดตัวแต่แรก
-    return { ...DEFAULT_CFG, ...c, skills: { ...DEFAULT_CFG.skills, ...(c.skills ?? {}) }, full: (c.version ?? 1) >= 2,
-        steal: c.steal ?? !c.absorb, baseSkills: c.baseSkills ?? (c.absorb ? ['วิชาดาบ'] : []) };
+    const cfg = { ...DEFAULT_CFG, ...c, skills: { ...DEFAULT_CFG.skills, ...(c.skills ?? {}) }, full: (c.version ?? 1) >= 2,
+        steal: c.steal ?? !c.absorb, baseSkills: c.baseSkills ?? (c.absorb ? ['วิชาดาบ'] : []), aliases: c.aliases ?? {} };
+    // การ์ดเปลี่ยนชื่อมอนหรือวัตถุดิบได้: ชื่อเก่าในชุดอุปกรณ์ของตัวเสริมและในแชตเก่านับเป็นชื่อใหม่
+    if (Object.keys(cfg.aliases).length) cfg.gear = cfg.gear.map(g => ({ ...g, items: g.items.map(([name, n]) => [cfg.aliases[name] ?? name, n]) }));
+    return cfg;
 }
 
 // ---------- อ่านบล็อกสถานะ ----------
@@ -104,6 +107,7 @@ export function parsePrey(text, cfg) {
         const m = name.match(/^(.*?)\s*(?:[x×]\s*(\d+)|(\d+)\s*(?:ตัว|ตน))$/i);
         if (m) [name, count] = [m[1], Number(m[2] ?? m[3])];
         name = bare(name);
+        name = cfg.aliases?.[name] ?? name;
         if (!has(name)) return null;
         const known = cfg.monsters.find(x => x[0] === name);
         const skills = known
@@ -429,7 +433,8 @@ const APPLY = {
     sell(S, e, cfg, say) {
         let total = 0;
         const sold = [];
-        for (const [item, qty] of e.list) {
+        for (const [old, qty] of e.list) {
+            const item = cfg.aliases[old] ?? old;
             const have = S.items.get(item) ?? 0, n = Math.min(have, qty);
             if (n <= 0) continue;
             S.items.set(item, have - n);
