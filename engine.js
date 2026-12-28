@@ -2,7 +2,11 @@
 // ทุกค่าคิดใหม่จากประวัติแชตทุกครั้ง: สถานะที่บอทส่ง + เหตุการณ์ที่ผู้เล่นกดในแชทเฮด
 // ดังนั้น swipe, regenerate หรือลบข้อความ ค่าจะย้อนตามเอง
 
+import { SLOTS, GEAR, GEAR_SETS, TRAVEL, EMERGENCY } from './world.js';
+
 export const HUNTING = 'ช่วงชิง';
+// กติกาที่ใช้กับคำตอบที่มาหลังรุ่นนี้เท่านั้น (ติดเลขไว้กับคำตอบตอนมาถึง) แชตเก่าจึงไม่เปลี่ยนย้อนหลัง
+export const RULE = 3;
 export const RANKS = ['F', 'E', 'D', 'C', 'B', 'A'];
 export const APTS = ['ดาบ', 'ว่องไว', 'เวท', 'ทรหด'];
 
@@ -33,6 +37,9 @@ export const DEFAULT_CFG = {
     jobs: [], jobFee: 500, aptBase: {}, apt: {},
     quests: [], rankNeed: [2, 3, 4, 5, 6], maxQuests: 3, rareChance: 0.2,
     fusion: { cost: 2, minLv: 3 }, recipes: [],
+    gear: GEAR, gearSets: GEAR_SETS, travel: TRAVEL,
+    // แต้มที่ใช้อัปจากเลเวลปัจจุบัน (ช่องที่ 1–9) ยิ่งสูงยิ่งแพง รวม 1→10 = 25 แต้ม
+    upCost: [0, 1, 1, 2, 2, 3, 3, 4, 4, 5],
     // การ์ดตามมังงะ: absorb = ดูดหินเวทแล้วได้สกิลเอง ช่วงชิงได้จากบอส unlockBoss เท่านั้น
     absorb: false, unlockBoss: '', unlockHint: '',
     // โอกาสที่หินเวทหนึ่งก้อนมีสกิลแต่ละอย่างของมอน (1 = แน่นอน) บอสและเป้าใบหายากแน่นอนเสมอ
@@ -41,11 +48,19 @@ export const DEFAULT_CFG = {
     stealEvery: 0, stealPenalty: 1,
     // HP ของใบดาบ แยกจาก HP ฟราน: { max: [ฐาน, เพิ่มต่อเลเวลดาบ], repairMp, repairHeal } (null = การ์ดเก่า ไม่มีระบบนี้)
     swordHp: null,
+    // กันแต่งชัยชนะเอง: เลเวลดาบขั้นต่ำที่ล้มมอนแต่ละแรงก์ได้ (บอสปลดช่วงชิงใช้ bossLevel)
+    killLevel: { F: 1, E: 1, D: 2, C: 4, B: 6, A: 10 }, bossLevel: 4,
+    // EXP ต่อมอน 1 ตัว (บอสได้สองเท่า บวกอีก 10 จากหินเวท) และ EXP เนื้อเรื่องที่ยอมให้ต่อคำตอบ
+    killExp: { F: 20, E: 40, D: 90, C: 200, B: 400, A: 800 }, storyExp: 20,
+    // เหตุฉุกเฉิน: โอกาสต่อคำตอบ, ต้องเว้นกี่คำตอบ, เริ่มเกิดได้ตั้งแต่คำตอบที่เท่าไร
+    emergency: EMERGENCY, emergencyRate: 0.09, emergencyGap: 8, emergencyFrom: 6,
 };
 
 export function makeCfg(card) {
     const c = card ?? {};
-    return { ...DEFAULT_CFG, ...c, skills: { ...DEFAULT_CFG.skills, ...(c.skills ?? {}) }, full: (c.version ?? 1) >= 2 };
+    // การ์ดตามมังงะ (absorb) ไม่มีช่วงชิงแล้ว (การ์ดใส่ steal: true ถ้าจะเอากลับ) และดาบมีวิชาดาบติดตัวแต่แรก
+    return { ...DEFAULT_CFG, ...c, skills: { ...DEFAULT_CFG.skills, ...(c.skills ?? {}) }, full: (c.version ?? 1) >= 2,
+        steal: c.steal ?? !c.absorb, baseSkills: c.baseSkills ?? (c.absorb ? ['วิชาดาบ'] : []) };
 }
 
 // ---------- อ่านบล็อกสถานะ ----------
@@ -109,6 +124,57 @@ export function lastBot(messages) {
     return -1;
 }
 const jobOf = (S, cfg) => cfg.jobs.find(j => j.id === S.job) ?? null;
+export const upCost = (cfg, lv) => cfg.upCost[lv] ?? cfg.upCost[cfg.upCost.length - 1] ?? 1;
+
+const FX = { def: v => `ป้องกัน ${v}`, hp: v => `HP +${v}`, mp: v => `MP +${v}`, dice: v => `เต๋าต่อสู้ +${v}`, dodge: v => `หลบหลีก ${v > 0 ? '+' : ''}${v}%` };
+export const fxText = fx => Object.entries(fx ?? {}).map(([k, v]) => FX[k]?.(v) ?? '').filter(Boolean).join(' · ');
+// คำอธิบายเต็มของชิ้นหรือโบนัสชุด: ค่าตัวเลขตามด้วยคุณสมบัติ
+export const gearText = x => [fxText(x.fx), ...(x.res ?? [])].filter(Boolean).join(' · ');
+// ดาเมจที่ชุดช่วยลด (%) จากพลังป้องกันรวม ยิ่งสูงยิ่งลดได้น้อยลงเรื่อยๆ ไม่ถึง 100
+export const damageCut = def => Math.round(100 * def / (def + 250));
+// ผลรวมจากอุปกรณ์ที่ใส่อยู่ รวมโบนัสครบชุด
+export function gearStats(S, cfg) {
+    const worn = SLOTS.map(([slot]) => cfg.gear.find(g => g.id === S.worn[slot])).filter(Boolean);
+    const total = { def: 0, hp: 0, mp: 0, dice: 0, dodge: 0 }, res = new Set();
+    const add = x => {
+        for (const [k, v] of Object.entries(x.fx ?? {})) total[k] = (total[k] ?? 0) + v;
+        (x.res ?? []).forEach(r => res.add(r));
+    };
+    worn.forEach(add);
+    const sets = Object.entries(cfg.gearSets).map(([key, set]) => {
+        const size = cfg.gear.filter(g => g.set === key).length, have = worn.filter(g => g.set === key).length;
+        return { ...set, key, size, have, full: size > 0 && have === size };
+    });
+    sets.filter(x => x.full).forEach(add);
+    return { worn, sets, total, res: [...res], cut: damageCut(total.def) };
+}
+// วัตถุดิบที่ห้ามขาย: เควสต์ที่รับไว้ และอุปกรณ์ที่ปักหมุดไว้
+function questHold(S, cfg) {
+    const hold = new Map();
+    for (const id of S.quests.keys()) {
+        const q = cfg.quests.find(x => x.id === id);
+        if (q?.item) hold.set(q.item, (hold.get(q.item) ?? 0) + q.n);
+    }
+    return hold;
+}
+function pinHold(S, cfg) {
+    const hold = new Map();
+    for (const id of S.pins) {
+        for (const [item, n] of cfg.gear.find(g => g.id === id)?.items ?? []) hold.set(item, (hold.get(item) ?? 0) + n);
+    }
+    return hold;
+}
+function freeItems(S, cfg) {
+    const quest = questHold(S, cfg), pinned = pinHold(S, cfg);
+    return [...S.items].map(([name, qty]) => [name, qty - (quest.get(name) ?? 0) - (pinned.get(name) ?? 0)]).filter(x => x[1] > 0);
+}
+// กัลลัสอยู่ตรงหน้า (เหตุการณ์ระหว่างเดินทางที่ยังไม่จบ) ลดค่าแรง
+const openTrip = S => (S.travel && S.travel.bot === S.botAt ? S.travel : null);
+const discountOf = S => {
+    const t = openTrip(S);
+    return t && t.done?.opt !== 'pass' ? t.ev.discount ?? 0 : 0;
+};
+const gearPrice = (g, off) => Math.round(g.gold * (100 - off) / 100);
 const curLv = S => S.over.lv ?? S.lv;
 const franLv = S => num(S.fields.fran_lv, 1);
 function maxOf(S, cfg, key) {
@@ -118,7 +184,7 @@ function maxOf(S, cfg, key) {
     }
     if (cfg.full) {
         const [base, step] = cfg.formulas[key];
-        return base + step * (key === 'hp' ? franLv(S) : curLv(S)) + (jobOf(S, cfg)?.[key] ?? 0) + S.offsets[key];
+        return base + step * (key === 'hp' ? franLv(S) : curLv(S)) + (jobOf(S, cfg)?.[key] ?? 0) + gearStats(S, cfg).total[key] + S.offsets[key];
     }
     return S.over[`${key}Max`] ?? pair(S.fields[key], key === 'hp' ? 40 : 50)[1];
 }
@@ -140,7 +206,9 @@ function ownedSkills(S, cfg) {
     const special = new Set([...monsterSkills(cfg), ...cfg.recipes.map(r => r.name), ...(cfg.absorb ? [HUNTING] : [])]);
     let extras = parseSkills(S.fields.skills).filter(([n]) => !S.skills.has(n) && !S.removed.has(n) && !special.has(n));
     if (cfg.absorb) extras = extras.filter(([n]) => Object.hasOwn(cfg.skills, n)).map(([n]) => [n, 1]);
-    return new Map([...S.skills, ...extras]);
+    const owned = new Map([...S.skills, ...extras]);
+    if (!cfg.steal) owned.delete(HUNTING);
+    return owned;
 }
 
 // ---------- พับประวัติแชตเป็นสถานะ ----------
@@ -154,8 +222,8 @@ export function luck(key) {
 }
 // วันของเรื่องจากบรรทัด time เช่น "วันที่ 3 บ่าย" (รับเลขไทยด้วย)
 const dayOf = time => Number(String(time ?? '').replace(/[๐-๙]/g, c => c.charCodeAt(0) - 0x0E50).match(/(?:วันที่|วัน|Day)\s*(\d+)/i)?.[1] ?? 0);
-export function stealOdds(cfg, lv, bonus = 0) {
-    const base = Math.min(99, cfg.odds[Math.min(10, lv)] + bonus);
+export function stealOdds(cfg, lv) {
+    const base = Math.min(99, cfg.odds[Math.min(10, lv)]);
     return cfg.absorb && cfg.stealPenalty > 1 ? Math.round(base / cfg.stealPenalty) : base;
 }
 
@@ -177,7 +245,7 @@ function absorb(S, p, cfg, say, found) {
     S.stolen.delete(p.name);
     for (let n = 0; n < p.count; n++) {
         for (const [name, top] of p.skills) if (!(n === 0 && stolen?.has(name)) && found(n, name)) gain(name, top);
-        if (p.name === cfg.unlockBoss) gain(HUNTING, 1);
+        if (cfg.steal && p.name === cfg.unlockBoss) gain(HUNTING, 1);
     }
     const gains = [...before].map(([name, from]) => ({ name, from, lv: S.skills.get(name) })).filter(g => g.lv > g.from);
     // สกิลที่หินเวทรอบนี้ไม่มีเลยสักก้อน
@@ -193,15 +261,85 @@ function absorb(S, p, cfg, say, found) {
 const holdsQuestFor = (S, cfg, name, i = Infinity) =>
     [...S.quests].some(([id, state]) => state.since < i && cfg.quests.find(q => q.id === id)?.kill === name);
 
+const expTotal = (lv, exp) => 50 * lv * (lv - 1) + exp;   // เลเวลถัดไปใช้ เลเวล x 100
+function expLevel(total) {
+    let lv = 1;
+    while (total >= expTotal(lv + 1, 0)) lv += 1;
+    return [lv, total - expTotal(lv, 0)];
+}
+
+// ค่าที่ตัวเสริมปรับเอง: จำค่าก่อนปรับไว้ด้วย เผื่อคำตอบถัดไปของบอทส่งค่าเก่ากลับมา
+function adjust(S, cfg, key, value) {
+    const now = key === 'hp' || key === 'mp' ? curOf(S, cfg, key) : key === 'sword_hp' && cfg.swordHp ? bladeOf(S, cfg)
+        : S.over[key] ?? num(String(S.fields[key] ?? '').split('/')[0], 0);
+    (S.stale[key] ??= []).push(now);
+    S.over[key] = value;
+}
+
+// บอทไม่ได้ส่งค่าที่ตัวเสริมเพิ่งปรับ หรือส่งค่าก่อนปรับกลับมา (เช่น HP ก่อนดื่มน้ำยา): ยึดค่าที่ปรับแล้ว
+// คืนค่าที่ต้องยึดต่อ: บอทที่ลอกบล็อกเก่าซ้ำหลายตาติดกันก็ยังไม่ทำให้โทษหรือผลยาหาย
+function keepOurs(S, d) {
+    const held = { over: {}, stale: {} };
+    for (const key of ['hp', 'mp', 'sword_hp', 'bond', 'exp', 'lv']) {
+        const to = S.over[key], old = S.stale[key];
+        if (to === undefined || old === undefined) continue;
+        const put = text => String(text).replace(/\d[\d,]*/, String(to));
+        if (!has(d[key])) d[key] = has(S.fields[key]) ? put(S.fields[key]) : String(to);
+        else if (old.includes(num(d[key], null))) d[key] = put(d[key]);
+        else continue;                                  // บอทให้ค่าใหม่แล้ว: เชื่อบอทตามเดิม
+        held.over[key] = to;
+        held.stale[key] = old;
+    }
+    return held;
+}
+
+// มอนที่แรงก์เกินกำลังดาบไม่นับว่าตาย ยกเว้นเป้าเควสต์ที่รับไว้ หรือศึกที่ระบบเป็นคนจัดให้
+function gate(S, cfg, prey) {
+    const lv = curLv(S), ok = [], rejected = [];
+    const held = new Set([...S.quests.keys()].map(id => cfg.quests.find(q => q.id === id)?.kill).filter(Boolean));
+    for (const p of prey) {
+        const need = p.name === cfg.unlockBoss ? cfg.bossLevel : cfg.killLevel[p.rank] ?? 1;
+        // มอนนอกรายการไม่มีสกิลให้ดูด (กันแต่งมอนพร้อมสกิลขึ้นมาเอง)
+        if (lv >= need || held.has(p.name) || S.sanction[p.name] > 0) ok.push(p.rank || !cfg.absorb ? p : { ...p, skills: [] });
+        else rejected.push(p);
+    }
+    return { prey: ok, rejected };
+}
+
+// EXP ที่เขียนเกินของจริงถูกตัด: เครดิตมาจากมอนที่นับได้ บวกเผื่อเนื้อเรื่องเล็กน้อยต่อคำตอบ
+function capExp(S, cfg, d, prey) {
+    for (const p of prey) S.credit += ((cfg.killExp[p.rank] ?? cfg.killExp.F) * (p.boss ? 2 : 1) + 10) * p.count;
+    const baseLv = curLv(S), baseExp = S.over.exp ?? num(String(S.fields.exp ?? '').split('/')[0], 0);
+    const base = Math.max(expTotal(baseLv, baseExp), S.expTop ?? 0);
+    const lv = Math.max(1, num(d.lv, baseLv)), exp = num(String(d.exp ?? '').split('/')[0], baseExp);
+    const gain = expTotal(lv, exp) - base, limit = S.credit + cfg.storyExp;
+    S.credit = Math.max(0, S.credit - Math.max(0, Math.min(gain, limit) - cfg.storyExp));
+    // ฟรานเลเวลขึ้นได้ทีละ 1 ต่อคำตอบ
+    const fran = Math.max(franLv(S), S.franTop);
+    if (num(d.fran_lv, fran) > fran + 1) d.fran_lv = String(fran + 1);
+    if (gain <= limit) return null;
+    const [toLv, toExp] = expLevel(base + limit);
+    d.lv = String(toLv);
+    d.exp = `${toExp}/${toLv * 100}`;
+    return { lv: toLv, exp: toExp };
+}
+
 function applyStatus(S, m, i, cfg, say = () => {}) {
     if (!m || m.isUser) return;
     const block = statusBlock(m.mes);
     if (block === null) return;
     const d = parseFields(block);
+    const rule = m.rule ?? 0, gated = S.started && rule >= RULE && cfg.full;
     if (dayOf(d.time) > S.day) S.day = dayOf(d.time);   // วันของเรื่องไม่ย้อนกลับ
+    const held = rule >= RULE ? keepOurs(S, d) : { over: {}, stale: {} };
     // บอทไม่ส่ง sword_hp มา: ยึดค่าหลังซ่อมหรือแก้ค่า ไม่ย้อนกลับไปค่าเก่า
     if (!has(d.sword_hp) && S.over.sword_hp !== undefined) d.sword_hp = String(S.over.sword_hp);
     for (const key of STICKY) if (!has(d[key]) && S.fields[key] !== undefined) d[key] = S.fields[key];
+    let prey = parsePrey(d.prey, cfg), rejected = [], fixed = null;
+    if (gated) {
+        ({ prey, rejected } = gate(S, cfg, prey));
+        fixed = capExp(S, cfg, d, prey);
+    }
     const lv = num(d.lv, S.started ? S.lv : 1);
     if (!S.started) {
         S.started = true;
@@ -209,6 +347,7 @@ function applyStatus(S, m, i, cfg, say = () => {}) {
         S.sp = Math.max(0, num(d.sp, 0));
         for (const [name, l] of parseSkills(d.skills)) if (!(cfg.absorb && name === HUNTING)) S.skills.set(name, l);
         if (!cfg.absorb && !S.skills.has(HUNTING)) S.skills.set(HUNTING, 1);
+        for (const name of cfg.baseSkills) if (Object.hasOwn(cfg.skills, name) && !S.skills.has(name)) S.skills.set(name, 1);
     } else {
         // แต้มสกิลเป็นของตัวเสริม: เพิ่มตามเลเวลดาบที่ขึ้น
         if (lv > S.lvTop) {
@@ -217,11 +356,21 @@ function applyStatus(S, m, i, cfg, say = () => {}) {
         }
         S.lv = lv;
     }
+    const total = expTotal(lv, num(String(d.exp ?? '').split('/')[0], 0));
+    S.expTop = gated ? Math.max(S.expTop ?? 0, total) : total;
+    S.franTop = gated ? Math.max(S.franTop, num(d.fran_lv, 1)) : num(d.fran_lv, 1);
     S.fields = d;
     S.statusAt = i;
-    S.over = {};
+    S.rule = rule;
+    S.over = { ...held.over, ...(fixed ? { lv: fixed.lv, exp: fixed.exp } : {}) };
+    S.stale = held.stale;
+    S.sanction = {};
+    S.rejected = rejected.map(p => p.name);
+    S.expFixed = !!fixed;
+    if (rejected.length) say(`ไม่นับการล้ม ${S.rejected.join(', ')}: แรงก์สูงเกินกำลังตอนนี้ มันยังไม่ตาย`);
+    if (fixed) say(`EXP ดาบนับตามมอนที่ล้มได้จริง ตอนนี้ Lv.${fixed.lv} EXP ${fixed.exp}/${fixed.lv * 100}`);
     S.fresh = new Set();
-    S.prey = parsePrey(d.prey, cfg);
+    S.prey = prey;
     S.foes = cfg.absorb ? parsePrey(d.foe, cfg) : [];
     S.absorbed = [];
     if (!cfg.full) return;
@@ -230,6 +379,7 @@ function applyStatus(S, m, i, cfg, say = () => {}) {
         if (rare.has(p.name)) p.locked = !holdsQuestFor(S, cfg, p.name, i);
         const item = cfg.materials[p.name]?.[0] ?? cfg.stone[0];
         S.items.set(item, (S.items.get(item) ?? 0) + p.count);
+        if (cfg.absorb) S.stones += p.count;   // ตัวเสริมนับหินเวทเอง ไม่พึ่งเลขที่บอทเขียน
         for (const [id, state] of S.quests) {
             if (state.since < i && cfg.quests.find(q => q.id === id)?.kill === p.name) state.kills += p.count;
         }
@@ -268,10 +418,12 @@ const APPLY = {
     },
     up(S, e, cfg, say) {
         const cur = S.skills.get(e.name) ?? e.from ?? 0;
-        if (!cur || cur >= 10 || S.sp < 1) return false;
+        // การอัปที่กดไว้ก่อนมีกติกาแต้มแพงขึ้น (ไม่มี e.rule) ยังคิด 1 แต้ม แชตเดิมจึงไม่เปลี่ยน
+        const cost = e.rule === 2 ? upCost(cfg, cur) : 1;
+        if (!cur || cur >= 10 || S.sp < cost || (e.name === HUNTING && !cfg.steal)) return false;   // ตัดช่วงชิงแล้ว: แต้มที่เคยอัปได้คืน
         S.skills.set(e.name, cur + 1);
-        S.sp -= 1;
-        say(`ใช้ 1 แต้มสกิล อัปเกรด ${e.name} เป็น Lv.${cur + 1}${e.name === HUNTING ? ` (โอกาสช่วงชิง ${stealOdds(cfg, cur + 1)}%)` : ''}`);
+        S.sp -= cost;
+        say(`ใช้ ${cost} แต้มสกิล อัปเกรด ${e.name} เป็น Lv.${cur + 1}${e.name === HUNTING ? ` (โอกาสช่วงชิง ${stealOdds(cfg, cur + 1)}%)` : ''}`);
         return true;
     },
     sell(S, e, cfg, say) {
@@ -391,12 +543,104 @@ const APPLY = {
         say(`หลอมรวม ${r.from.join(' + ')} เป็นสกิลใหม่ "${r.name}" Lv.${lv}`);
         return true;
     },
+    craft(S, e, cfg, say) {
+        const g = cfg.gear.find(x => x.id === e.gear);
+        if (!g || S.gear.has(g.id) || (g.rank && (!S.job || RANKS.indexOf(g.rank) > S.rank))) return false;
+        const price = gearPrice(g, discountOf(S)), held = questHold(S, cfg);
+        if (S.gold < price || g.items.some(([item, n]) => (S.items.get(item) ?? 0) - (held.get(item) ?? 0) < n)) return false;
+        const before = gearStats(S, cfg).sets.filter(x => x.full).map(x => x.key);
+        S.gold -= price;
+        for (const [item, n] of g.items) S.items.set(item, S.items.get(item) - n);
+        S.gear.add(g.id);
+        S.pins.delete(g.id);
+        S.worn[g.slot] = g.id;
+        say(`กัลลัสทำ${g.name}ให้ฟรานเสร็จ ฟรานสวมใส่ทันที (จ่าย ${money(price)}, ${gearText(g)})`);
+        for (const set of gearStats(S, cfg).sets) {
+            if (set.full && !before.includes(set.key)) say(`ฟรานใส่${set.name}ครบชุดแล้ว ได้${set.bonus} (${gearText(set)})`);
+        }
+        return true;
+    },
+    wear(S, e, cfg, say) {
+        const g = cfg.gear.find(x => x.id === e.gear);
+        if (!g || !S.gear.has(g.id) || S.worn[g.slot] === g.id) return false;
+        S.worn[g.slot] = g.id;
+        say(`ฟรานเปลี่ยนมาใส่${g.name}`);
+        return true;
+    },
+    pin(S, e, cfg) {
+        const g = cfg.gear.find(x => x.id === e.gear);
+        if (!g || S.gear.has(g.id)) return false;
+        if (!S.pins.delete(g.id)) S.pins.add(g.id);
+        return true;
+    },
+    // ออกเดินทาง: สุ่มเหตุการณ์ได้ครั้งเดียวต่อคำตอบของบอทหนึ่งครั้ง (e.roll บันทึกไว้ตอนกด)
+    travel(S, e, cfg) {
+        if (openTrip(S) || !cfg.travel.length || fighting(S) || (S.emg && !S.emg.done)) return false;
+        const sum = cfg.travel.reduce((a, x) => a + (x.w ?? 1), 0);
+        let at = e.roll * sum;
+        const ev = cfg.travel.find(x => (at -= x.w ?? 1) < 0) ?? cfg.travel[cfg.travel.length - 1];
+        // ของจากมอนแรงก์ B ขึ้นไปต้องล่าเอง พ่อค้าข้างทางไม่มีขาย
+        const all = [...new Set(cfg.gear.flatMap(g => g.items.map(x => x[0])))];
+        const sold = new Set(cfg.monsters.filter(m => cfg.rankLevel[m[1]] <= cfg.rankLevel.C).map(m => cfg.materials[m[0]]?.[0]));
+        const wanted = all.some(x => sold.has(x)) ? all.filter(x => sold.has(x)) : all;
+        const item = wanted[Math.floor(e.loot * wanted.length)];
+        S.travel = { id: e.id, ev, bot: S.botAt, offer: [item, priceOf(cfg, item) * 2], done: null };
+        return true;
+    },
+    pick(S, e, cfg, say, set) {
+        const t = openTrip(S);
+        const ch = t?.ev.choices.find(c => c.id === e.opt);
+        if (!ch || t.id !== e.travel || t.done) return false;
+        const st = choiceState(S, cfg, t, ch);
+        if (!st.ok) return false;
+        const won = st.chance === undefined || e.roll * 100 < st.chance;
+        const out = [];
+        pay(S, cfg, ch, st, set, out);
+        effects(S, cfg, (won ? ch.win : ch.lose) ?? {}, e.loot, set, out);
+        if (ch.fight) S.sanction[ch.fight] = 3;
+        if (ch.offer) {
+            S.items.set(t.offer[0], (S.items.get(t.offer[0]) ?? 0) + 1);
+            out.push(`ได้ ${t.offer[0]} x1`);
+        }
+        if (ch.sell) {
+            let total = 0;
+            for (const [item, n] of freeItems(S, cfg)) {
+                total += Math.floor(priceOf(cfg, item) * n * ch.sell);
+                S.items.set(item, S.items.get(item) - n);
+            }
+            S.gold += total;
+            out.push(`ขายวัตถุดิบได้ ${money(total)}`);
+        }
+        const story = (won ? ch.winText : ch.loseText) ?? '';
+        t.done = { opt: ch.id, won: st.chance === undefined ? null : won, story, result: out.join(', ') };
+        return true;
+    },
+    // เลือกทางรับมือเหตุฉุกเฉิน
+    rescue(S, e, cfg, say, set) {
+        const em = S.emg, ch = em?.ev.choices.find(c => c.id === e.opt);
+        if (!ch || em.id !== e.emg || em.done) return false;
+        const st = choiceState(S, cfg, em, ch);
+        if (!st.ok) return false;
+        const won = st.chance === undefined || e.roll * 100 < st.chance, out = [];
+        pay(S, cfg, ch, st, set, out);
+        effects(S, cfg, (won ? ch.win : ch.lose) ?? {}, e.loot, set, out);
+        if (won && ch.foe) S.sanction[ch.foe[0]] = ch.foe[1];
+        em.done = { opt: ch.id, won: st.chance === undefined ? null : won, story: (won ? ch.winText : ch.loseText) ?? '', result: out.join(', ') };
+        em.doneAt = S.botAt;
+        return true;
+    },
+    // ปุ่มเรียกเหตุฉุกเฉิน (ใช้ในหน้า DEV)
+    alarm(S, e, cfg, say) {
+        if (!cfg.full || !S.started || (S.emg && !S.emg.done)) return false;
+        return spawn(S, cfg, e.roll, e.id, say);
+    },
     edit(S, e, cfg, say, set) {
         const s = e.set ?? {};
         if (s.lv !== undefined) {
             set('lv', s.lv);
             S.lvTop = s.lv;
         }
+        if (s.lv !== undefined || s.exp !== undefined) S.expTop = null;
         for (const key of cfg.swordHp ? ['hp', 'mp', 'sword_hp'] : ['hp', 'mp']) {
             if (s[`${key}Max`] === undefined) continue;
             if (cfg.full) S.offsets[key] += s[`${key}Max`] - maxOf(S, cfg, key);
@@ -419,6 +663,93 @@ const APPLY = {
     },
 };
 
+// ---------- ผลของตัวเลือก (เดินทางและเหตุฉุกเฉิน) ----------
+
+function pay(S, cfg, ch, st, set, out) {
+    if (st.gold) {
+        S.gold -= st.gold;
+        out.push(`จ่าย ${money(st.gold)}`);
+    }
+    if (ch.cost?.mp) {
+        set('mp', curOf(S, cfg, 'mp') - ch.cost.mp);
+        out.push(`MP -${ch.cost.mp}`);
+    }
+    if (ch.cost?.potion) {
+        S.potions -= ch.cost.potion;
+        out.push(`ใช้${cfg.potion.name} ${ch.cost.potion} ขวด`);
+    }
+}
+
+function effects(S, cfg, fx, loot, set, out) {
+    if (fx.gold !== undefined) {
+        const amount = Array.isArray(fx.gold) ? fx.gold[0] + Math.floor(loot * (fx.gold[1] - fx.gold[0] + 1)) : fx.gold;
+        const g = Math.max(amount, -S.gold);
+        S.gold += g;
+        if (g) out.push(g > 0 ? `ได้ ${money(g)}` : `เสีย ${money(-g)}`);
+    }
+    if (fx.hp) {
+        // โดนดาเมจ: ชุดช่วยลดตามพลังป้องกัน (อย่างน้อยยังโดน 1)
+        const delta = fx.hp < 0 ? -Math.max(1, Math.round(-fx.hp * (100 - gearStats(S, cfg).cut) / 100)) : fx.hp;
+        const cur = curOf(S, cfg, 'hp'), next = Math.max(1, Math.min(maxOf(S, cfg, 'hp'), cur + delta));
+        set('hp', next);
+        if (next !== cur) out.push(`HP ${next > cur ? '+' : ''}${next - cur}`);
+        if (delta !== fx.hp) out.push(`ชุดช่วยลดดาเมจจาก ${-fx.hp} เหลือ ${-delta}`);
+    }
+    if (fx.bond) {
+        set('bond', Math.max(0, Math.min(100, (S.over.bond ?? num(S.fields.bond, 0)) + fx.bond)));
+        out.push(`ความผูกพัน ${fx.bond > 0 ? '+' : ''}${fx.bond}`);
+    }
+    if (fx.potion) {
+        S.potions += fx.potion;
+        out.push(`ได้${cfg.potion.name} ${fx.potion} ขวด`);
+    }
+    if (fx.loot) {
+        const pool = cfg.monsters.filter(m => cfg.rankLevel[m[1]] <= cfg.rankLevel.D).map(m => cfg.materials[m[0]]?.[0]).filter(Boolean);
+        const item = pool[Math.floor(loot * pool.length)] ?? cfg.stone[0];
+        S.items.set(item, (S.items.get(item) ?? 0) + fx.loot);
+        out.push(`ได้ ${item} x${fx.loot}`);
+    }
+}
+
+// ---------- เหตุฉุกเฉิน ----------
+
+const fighting = S => S.rule >= RULE && S.foes.length > 0;
+
+function spawn(S, cfg, roll, id, say) {
+    const pool = cfg.emergency.filter(x => !x.guild || S.job);
+    if (!pool.length) return false;
+    let at = roll * pool.reduce((a, x) => a + (x.w ?? 1), 0);
+    const ev = pool.find(x => (at -= x.w ?? 1) < 0) ?? pool[pool.length - 1];
+    S.emg = { id, ev, replies: 0, done: null, doneAt: null };
+    say(`⚠ เหตุฉุกเฉิน: ${ev.title}`);
+    return true;
+}
+
+// เลือกไม่ทัน
+function lapse(S, m, cfg, say, i) {
+    const counted = (m.statusTs ?? 0) > 0;
+    const set = (key, value) => { if (!counted) adjust(S, cfg, key, value); };
+    const out = [], late = S.emg.ev.late;
+    effects(S, cfg, late, 0.5, set, out);
+    S.emg.done = { opt: null, won: false, story: late.text, result: out.join(', ') };
+    S.emg.doneAt = i;
+    say(`เหตุฉุกเฉินสายเกินไป: ${late.text}${out.length ? ` (${out.join(', ')})` : ''}`);
+}
+
+// เรียกหลังคำตอบของบอทแต่ละข้อความ: นับเวลา หรือสุ่มเหตุใหม่จากเมล็ดของคำตอบ (คิดใหม่กี่ครั้งก็ได้ผลเดิม)
+function emergencyTick(S, m, i, cfg, say) {
+    if (S.emg) {
+        if (!S.emg.done) { if (++S.emg.replies >= S.emg.ev.limit) lapse(S, m, cfg, say, i); }
+        else if (S.emg.doneAt < i) [S.emg, S.emgEnd] = [null, S.bots];
+        return;
+    }
+    if (!cfg.full || !S.started || (m.rule ?? 0) < RULE || m.seed === undefined) return;
+    const resting = S.emgEnd !== null && S.bots - S.emgEnd <= cfg.emergencyGap;
+    if (S.bots < cfg.emergencyFrom || resting || fighting(S)) return;
+    const mode = S.fields.mode ?? '', pace = /สบาย/.test(mode) ? 0.6 : /โหด/.test(mode) ? 1.6 : 1;
+    if (luck(`${m.seed}|emg`) < cfg.emergencyRate * pace) spawn(S, cfg, luck(`${m.seed}|which`), `e${i}-${m.seed}`, say);
+}
+
 /**
  * messages: [{ isUser, isSystem, isNarrator, mes, hunt, statusTs, anchors }]
  * journal:  [{ id, at, ts, t, ... }] เหตุการณ์ที่ผู้เล่นกด (ผูกกับข้อความล่าสุดในตอนนั้น)
@@ -431,8 +762,11 @@ export function compute({ messages, journal = [], cfg, upTo = messages.length - 
         lv: 1, lvTop: 1, sp: 0, skills: new Map(), removed: new Set(), fresh: new Set(), offsets: { hp: 0, mp: 0, sword_hp: 0 },
         gold: cfg.startGold, potions: cfg.startPotions, items: new Map(),
         job: null, rank: 0, rankProg: 0, quests: new Map(), done: new Map(), posted: new Set(),
+        gear: new Set(), worn: {}, pins: new Set(), travel: null, botAt: -1,
         news: [], events: 0, applied: new Set(),
-        foes: [], absorbed: [], tried: new Set(), stolen: new Map(), day: 1, stealDay: null,
+        foes: [], absorbed: [], tried: new Set(), stolen: new Map(), day: 1, stealDay: null, stones: 0,
+        rule: 0, stale: {}, credit: 0, expTop: null, franTop: 0, rejected: [], expFixed: false, sanction: {},
+        emg: null, emgEnd: null, bots: 0,
     };
     const end = messages.length - 1;
     const anchor = new Map();
@@ -450,14 +784,22 @@ export function compute({ messages, journal = [], cfg, upTo = messages.length - 
     const replied = lastBot(messages.slice(0, upTo + 1));
     let k = 0;
     for (let i = 0; i <= end; i++) {
-        if (i <= upTo) applyStatus(S, messages[i], i, cfg, text => i >= replied && S.news.push(text));
+        if (i <= upTo) {
+            const tell = text => i >= replied && S.news.push(text);
+            applyStatus(S, messages[i], i, cfg, tell);
+            if (isBot(messages[i])) {
+                S.botAt = i;
+                S.bots += 1;
+                emergencyTick(S, messages[i], i, cfg, tell);
+            }
+        }
         for (; k < events.length && events[k].pos === i; k++) {
             const e = events[k];
             const news = i >= replied;
             const say = text => news && S.news.push(text);
             // สถานะที่ "ขอใหม่" รวมผลของเหตุการณ์ก่อนหน้าไว้แล้ว จึงไม่บวกค่าซ้ำ
             const counted = (messages[i].statusTs ?? 0) >= e.ts;
-            const set = (key, value) => { if (!counted) S.over[key] = value; };
+            const set = (key, value) => { if (!counted) adjust(S, cfg, key, value); };
             if (APPLY[e.t]?.(S, e, cfg, say, set)) {
                 S.events += 1;
                 if (e.id) S.applied.add(e.id);
@@ -491,6 +833,26 @@ export function jobCheck(job, owned, apt, done) {
     return { ok, why: `ขาด ${lack.join(', ')}` };
 }
 
+// ---------- เหตุการณ์ระหว่างเดินทาง ----------
+
+// ตัวเลือกกดได้ไหม ต้องจ่ายอะไร และโอกาสสำเร็จเท่าไร
+export function choiceState(S, cfg, t, ch) {
+    const cost = ch.cost ?? {};
+    const gold = ch.offer ? t.offer[1] : cost.gold ?? 0;
+    let why = '';
+    if (ch.need && !ownedSkills(S, cfg).has(ch.need)) why = `ต้องมีสกิล${ch.need}`;
+    else if (gold > S.gold) why = 'เงินไม่พอ';
+    else if ((cost.mp ?? 0) > curOf(S, cfg, 'mp')) why = 'MP ไม่พอ';
+    else if ((cost.potion ?? 0) > S.potions) why = 'ไม่มีน้ำยา';
+    else if (ch.sell && !freeItems(S, cfg).length) why = 'ไม่มีของที่ขายได้';
+    const stats = gearStats(S, cfg).total;
+    let bonus = ch.stat === 'fight' ? stats.dice * 5 : ch.stat === 'run' ? stats.dodge : 0;
+    if (ch.foe) bonus += foeDice(S, cfg, ch.foe[0]) * 10;
+    const chance = ch.chance === undefined ? undefined : Math.max(5, Math.min(95, ch.chance + bonus));
+    const label = ch.offer ? `ซื้อ${t.offer[0]} 1 ชิ้น (${money(gold)})` : ch.label;
+    return { ok: !why, why, chance, gold, label };
+}
+
 // ---------- ข้อมูลสำหรับหน้าจอ ----------
 
 export function skillInfo(name, cfg) {
@@ -499,19 +861,57 @@ export function skillInfo(name, cfg) {
 }
 export const monsterSkills = cfg => new Set(cfg.monsters.flatMap(m => [m[2], m[3]]));
 
+// ---------- ATK / DEF ----------
+// คิดจากค่าที่มีอยู่แล้วทั้งหมด บอทไม่ต้องจำหรือรายงานเพิ่ม
+export const EVO = [0, 10, 30, 60, 100, 150];          // หินเวทสะสมที่ต้องถึงของวิวัฒนาการแต่ละแรงค์
+export const evoRank = cores => EVO.filter(n => cores >= n).length;
+const JOB_STAT = {                                     // อาชีพ: [ATK, DEF]
+    sword: [40, 10], magic: [25, 10], mage: [0, 0], healer: [0, 30], shadow: [35, 0],
+    breaker: [20, 40], hunter: [30, 15], dragon: [60, 50], night: [50, -20],
+};
+const FOE_STAT = { F: [60, 60], E: [90, 100], D: [130, 150], C: [200, 230], B: [290, 340], A: [420, 500] };  // มอน: [ATK, DEF] ตามแรงก์
+
+function foeDice(S, cfg, name) {
+    const m = cfg.monsters.find(x => x[0] === name);
+    if (!m) return 0;
+    const v = { cores: S.stones, lv: curLv(S), franLv: franLv(S), def: gearStats(S, cfg).total.def };
+    return versus(sheetOf(S, cfg, v, ownedSkills(S, cfg)), { name, rank: m[1], boss: !!m[4] })?.dice ?? 0;
+}
+
+function sheetOf(S, cfg, v, owned) {
+    const rank = evoRank(v.cores), job = JOB_STAT[S.job] ?? [0, 0];
+    const lvSum = kind => (cfg.apt[kind] ?? []).reduce((a, n) => a + (owned.get(n) ?? 0), 0);
+    const total = parts => ({ total: Math.max(0, parts.reduce((a, p) => a + p[1], 0)), parts: parts.filter((p, i) => i === 0 || p[1]) });
+    const atk = total([['พื้นฐาน', 120], ['เลเวลดาบ', 12 * (v.lv - 1)], ['สกิลสายดาบ', 6 * lvSum('ดาบ')], ['อาชีพ', job[0]], ['วิวัฒนาการ', 50 * (rank - 1)]]);
+    const def = total([['พื้นฐาน', 80], ['เลเวลฟราน', 8 * (v.franLv - 1)], ['สกิลสายทรหด', 6 * lvSum('ทรหด')], ['อาชีพ', job[1]], ['วิวัฒนาการ', 20 * (rank - 1)], ['อุปกรณ์', v.def ?? 0]]);
+    return { atk, def, rank, cores: v.cores, next: EVO[rank] ?? null };
+}
+// เทียบกับมอนตรงหน้า: ATK ได้แต้มเต๋า DEF เปลี่ยนดาเมจที่โดน
+export function versus(sheet, foe) {
+    const base = FOE_STAT[foe?.rank];
+    if (!base) return null;
+    const boost = foe.boss ? 1.25 : 1, atk = Math.round(base[0] * boost), def = Math.round(base[1] * boost);
+    const dice = Math.max(-2, Math.min(3, Math.trunc((sheet.atk.total - def) / 50)));
+    const raw = (atk / Math.max(1, sheet.def.total) - 1) * 25;
+    const dmg = Math.max(-30, Math.min(30, Math.round(raw / 5) * 5)) || 0;
+    return { name: foe.name, rank: foe.rank, boss: foe.boss, atk, def, dice, dmg };
+}
+export const versusNote = x => `เทียบกับ${x.name}: เต๋าต่อสู้ ${x.dice > 0 ? '+' : ''}${x.dice} · ดาเมจที่ฟรานโดน ${x.dmg > 0 ? 'มากขึ้น' : x.dmg < 0 ? 'น้อยลง' : 'เท่าปกติ'}${x.dmg ? ` ราว ${Math.abs(x.dmg)}%` : ''}`;
+
 export function viewOf(S, messages, cfg) {
     const d = S.fields;
-    const skills = [...ownedSkills(S, cfg)].map(([name, lv]) => ({ name, lv, info: skillInfo(name, cfg), fresh: S.fresh.has(name) }));
+    const skills = [...ownedSkills(S, cfg)].map(([name, lv]) => ({ name, lv, cost: lv < 10 ? upCost(cfg, lv) : 0, info: skillInfo(name, cfg), fresh: S.fresh.has(name) }));
     const owned = new Map(skills.map(s => [s.name, s.lv]));
     const lv = curLv(S);
     const live = S.statusAt >= 0 && messages.slice(S.statusAt + 1).every(m => m.isSystem || m.isNarrator);
-    const hunted = messages[S.statusAt]?.hunt?.done ?? null;
+    const hunted = cfg.steal ? messages[S.statusAt]?.hunt?.done ?? null : null;
     // การ์ดตามมังงะ: ช่วงชิงใช้กับศัตรูที่ยังไม่ตาย และต้องปลดล็อกก่อน
-    const unlocked = !cfg.absorb || owned.has(HUNTING);
+    const unlocked = cfg.steal && (!cfg.absorb || owned.has(HUNTING));
     // ช่วงชิงแบบมีรอบพัก: เหลืออีกกี่วันของเรื่องถึงใช้ได้อีก
-    const weekly = !!cfg.absorb && cfg.stealEvery > 0;
+    const weekly = cfg.steal && !!cfg.absorb && cfg.stealEvery > 0;
     const stealWait = weekly && S.stealDay !== null ? Math.max(0, S.stealDay + cfg.stealEvery - S.day) : 0;
-    const targets = !cfg.absorb ? S.prey
+    const targets = !cfg.steal ? []
+        : !cfg.absorb ? S.prey
         : !unlocked ? []
         : weekly ? (hunted || !stealWait ? S.foes : [])
         : S.foes.filter(p => hunted || !S.tried.has(p.name));
@@ -525,8 +925,9 @@ export function viewOf(S, messages, cfg) {
         lockedPrey: live ? [...new Set([...S.prey, ...(unlocked ? S.foes : [])].filter(p => p.locked).map(p => p.name))] : [],
         absorb: !!cfg.absorb, unlocked, absorbed: live ? S.absorbed : [],
         weekly, stealWait, day: S.day, stealEvery: cfg.stealEvery, stealPenalty: cfg.stealPenalty,
-        tried: live && !weekly ? S.foes.filter(p => S.tried.has(p.name)).map(p => p.name) : [],
-        loc: d.loc || '-', time: d.time || '-', mode: d.mode || 'ปกติ', cores: num(d.cores, 0),
+        steal: !!cfg.steal,
+        tried: live && cfg.steal && !weekly ? S.foes.filter(p => S.tried.has(p.name)).map(p => p.name) : [],
+        loc: d.loc || '-', time: d.time || '-', mode: d.mode || 'ปกติ', cores: cfg.full && cfg.absorb ? S.stones : num(d.cores, 0),
         mood: d.mood || '-', dice: has(d.dice) ? d.dice : '', notice: has(d.notice) ? d.notice : '', quest: has(d.quest) ? d.quest : '',
         choices: String(d.choices ?? '').split(/[|｜]/).map(x => x.trim()).filter(has),
         lv,
@@ -550,31 +951,71 @@ export function viewOf(S, messages, cfg) {
     });
     v.rareWaiting = S.rank === RANKS.length - 1 && v.quests.some(q => q.rare) && !v.quests.some(q => q.rare && !q.hidden);
     v.activeCount = S.quests.size;
-    const needed = new Map();
-    for (const q of v.quests) if (q.active && q.item) needed.set(q.item, (needed.get(q.item) ?? 0) + q.n);
-    v.items = [...S.items].filter(([, n]) => n > 0).map(([name, qty]) => ({
-        name, qty, price: priceOf(cfg, name), need: needed.get(name) ?? 0, free: Math.max(0, qty - (needed.get(name) ?? 0)),
-    }));
+    const quest = questHold(S, cfg), pinned = pinHold(S, cfg);
+    v.items = [...S.items].filter(([, n]) => n > 0).map(([name, qty]) => {
+        const q = quest.get(name) ?? 0, need = q + (pinned.get(name) ?? 0);
+        return { name, qty, price: priceOf(cfg, name), need, forQuest: q > 0, free: Math.max(0, qty - need) };
+    });
+    const stats = gearStats(S, cfg), off = discountOf(S);
+    v.discount = off;
+    v.gear = cfg.gear.map(g => {
+        const owns = S.gear.has(g.id), price = gearPrice(g, off);
+        const needs = g.items.map(([item, n]) => [item, Math.max(0, (S.items.get(item) ?? 0) - (quest.get(item) ?? 0)), n]);
+        const locked = !!g.rank && (!v.job || RANKS.indexOf(g.rank) > S.rank);
+        return {
+            ...g, owns, worn: S.worn[g.slot] === g.id, price, needs, locked, pinned: S.pins.has(g.id), fxText: fxText(g.fx),
+            ready: !owns && !locked && S.gold >= price && needs.every(([, have, n]) => have >= n),
+        };
+    });
+    v.slots = SLOTS.map(([key, label]) => ({ key, label, item: v.gear.find(g => g.slot === key && g.worn) ?? null }));
+    v.sets = stats.sets.map(x => ({ ...x, fxText: gearText(x) }));
+    v.def = stats.total.def;
+    v.cut = stats.cut;
+    v.res = stats.res;
+    v.sheet = sheetOf(S, cfg, v, owned);
+    // ศัตรูที่ยังยืนอยู่มาก่อน ถ้าไม่มีใช้ตัวที่เพิ่งล้ม
+    const facing = live ? S.foes.find(p => p.rank) : null, fallen = live && !facing ? S.prey.find(p => p.rank) : null;
+    const vs = versus(v.sheet, facing ?? fallen);
+    v.sheet.vs = vs && { ...vs, alive: !!facing };
+    v.fighting = fighting(S);
+    v.rejected = live ? S.rejected : [];
+    v.expFixed = live && S.expFixed;
+    const em = shownEmergency(S);
+    v.emg = em && {
+        id: em.id, icon: em.ev.icon, title: em.ev.title, text: em.ev.text, done: em.done, left: em.ev.limit - em.replies,
+        line: em.done ? em.ev.choices.find(c => c.id === em.done.opt)?.line ?? '' : '',
+        choices: em.done ? [] : em.ev.choices.map(c => ({ id: c.id, ...choiceState(S, cfg, em, c) })),
+    };
+    const t = openTrip(S);
+    v.travel = t && {
+        id: t.id, icon: t.ev.icon, title: t.ev.title, text: t.ev.text, done: t.done,
+        line: t.done ? t.ev.choices.find(c => c.id === t.done.opt)?.line ?? '' : '',
+        choices: t.done ? [] : t.ev.choices.map(c => ({ id: c.id, open: c.open ?? null, ...choiceState(S, cfg, t, c) })),
+    };
     v.recipes = cfg.recipes.map(r => {
         const owns = owned.has(r.name);
         const missing = r.from.filter(n => !owned.has(n));
         const low = r.from.filter(n => owned.has(n) && owned.get(n) < cfg.fusion.minLv);
+        const lack = [missing.length ? `ขาด ${missing.join(', ')}` : '', ...low.map(n => `${n} Lv ${owned.get(n)} (ต้อง ${cfg.fusion.minLv})`)].filter(Boolean).join(' · ');
         return {
             ...r, owns, from: r.from, lvs: r.from.map(n => owned.get(n) ?? 0),
             hidden: !!r.secret && !owns && missing.length > 0,
-            state: owns ? 'มีแล้ว' : missing.length ? `ขาด ${missing.join(', ')}` : low.length ? `${low[0]} Lv ${owned.get(low[0])} (ต้อง ${cfg.fusion.minLv})` : 'พร้อม',
+            state: owns ? 'มีแล้ว' : lack || 'พร้อม',
             ready: !owns && !missing.length && !low.length,
         };
     });
     return v;
 }
 
+// เหตุฉุกเฉินที่ยังต้องแสดง: ยังไม่ได้เลือก หรือเพิ่งจบและบอทยังไม่ได้เล่า
+const shownEmergency = S => (S.emg && (!S.emg.done || S.emg.doneAt === S.botAt) ? S.emg : null);
+
 // ---------- ช่วงชิง ----------
 
 export function rollHunt(v, rng = Math.random, only = null) {
     if (!v.canHunt) return null;
     const owned = new Map(v.skills.map(s => [s.name, s.lv]));
-    const log = [], rows = [], lines = [], steal = [];
+    const log = [], rows = [], lines = [], steal = [], tries = [];
     // only = ชื่อเป้าหมายที่เลือก (ช่วงชิงแบบมีรอบพัก เลือกได้ตัวเดียว)
     const targets = only ? v.prey.filter(p => p.name === only) : v.weekly ? v.prey.slice(0, 1) : v.prey;
     if (!targets.length) return null;
@@ -584,6 +1025,7 @@ export function rollHunt(v, rng = Math.random, only = null) {
             const die = Math.min(100, Math.floor(rng() / 0.01) + 1), ok = die <= v.odds, own = owned.get(name) ?? 0;
             const next = Math.max(own ? Math.min(10, own + 1) : 1, top);
             rows.push([`${targets.length > 1 ? `${p.name}: ` : ''}${name} · ทอยได้ ${die} (ต้อง ${v.odds} ลงมา) ${ok ? `✓ ได้ Lv.${next}` : '✗ พลาด'}`, ok]);
+            tries.push({ foe: p.name, name, die, ok, lv: next });
             if (ok) {
                 owned.set(name, next);
                 log.push({ name, lv: next });
@@ -595,7 +1037,7 @@ export function rollHunt(v, rng = Math.random, only = null) {
         const lost = v.absorb && got.length ? ` (${p.name}ยังไม่ตาย แต่เสียสกิลนั้นไปแล้ว)` : '';
         lines.push(`ช่วงชิงจาก${p.name} โอกาส ${v.odds}% : ${got.length ? `สำเร็จ ได้ ${got.join(', ')}` : 'ล้มเหลว ไม่ได้สกิลใหม่'}${missed.length ? `, พลาด ${missed.join(', ')}` : ''}${lost}`);
     }
-    return { log, done: { rows }, lines, ts: Date.now(), ...(v.absorb ? { steal, day: v.day } : {}) };
+    return { log, done: { rows }, lines, tries, ts: Date.now(), ...(v.absorb ? { steal, day: v.day } : {}) };
 }
 
 // ---------- กันบอทแต่งผลช่วงชิง ----------
@@ -624,7 +1066,7 @@ function madeUp(text, hunt, owned, skills, absorbing) {
 
 // ตัดผลช่วงชิงที่บอทเขียนเองออกจากคำตอบ (ทั้งในเนื้อเรื่องและบรรทัด notice)
 // S = สถานะก่อนคำตอบนี้, own = ผลช่วงชิงที่กดบนคำตอบนี้แล้ว (บอทอาจเขียนต่อหลังกด)
-export function scrubClaims(mes, S, hunt, cfg, own = null, seed) {
+export function scrubClaims(mes, S, hunt, cfg, own = null, seed, rule = 0) {
     const fields = parseFields(statusBlock(mes) ?? '');
     const prey = parsePrey(fields.prey, cfg), foes = cfg.absorb ? parsePrey(fields.foe, cfg) : [];
     const skills = new Set([...monsterSkills(cfg), ...[...prey, ...foes].flatMap(p => p.skills.map(s => s[0])), ...(cfg.absorb ? [HUNTING] : [])]);
@@ -634,7 +1076,7 @@ export function scrubClaims(mes, S, hunt, cfg, own = null, seed) {
     // การ์ดตามมังงะ: มอนที่ตายในคำตอบนี้ ดาบได้สกิลของมันจริง
     if (cfg.absorb) {
         const after = structuredClone(S);
-        applyStatus(after, { mes, seed }, Infinity, cfg);
+        applyStatus(after, { mes, seed, rule }, Infinity, cfg);
         for (const [name, lv] of after.skills) if (!owned.has(name)) owned.set(name, lv);
     }
     const fake = text => madeUp(text, result, owned, skills, cfg.absorb);
@@ -680,6 +1122,33 @@ export function promptText(S, messages, cfg, { reminder = true } = {}) {
     }
     const active = v.quests.filter(q => q.active);
     const prey = S.prey.length && S.statusAt === lastBot(messages);
+    const stats = gearStats(S, cfg);
+    const worn = stats.worn.length ? [
+        `อุปกรณ์ที่ฟรานใส่: ${stats.worn.map(g => g.name).join(', ')}${stats.sets.filter(x => x.full).map(x => ` (ครบ${x.name} ได้${x.bonus})`).join('')}`,
+        stats.total.def ? `พลังป้องกันจากชุด ${stats.total.def} (รวมใน DEF)${v.sheet.vs?.alive ? '' : `: เวลาโดนโจมตีให้ hp ลดน้อยลงราว ${stats.cut}%`}` : '',
+        stats.res.length ? `คุณสมบัติชุด: ${stats.res.join(', ')}` : '',
+        stats.total.dice ? `ผลตอนต่อสู้: เต๋า +${stats.total.dice} จากอุปกรณ์` : '',
+        'พูดถึงชุดเฉพาะประโยชน์ใช้งาน ไม่บรรยายเรือนร่าง',
+    ].filter(Boolean).join(' · ') : '';
+    const t = openTrip(S);
+    let trip = '';
+    if (t) {
+        const ch = t.done && t.ev.choices.find(c => c.id === t.done.opt);
+        const fight = ch?.fight ? ` · เล่าให้ฟรานสู้กับ${ch.fight} 3 ตัวจนชนะ แล้วใส่ ${ch.fight} x3 ในบรรทัด prey` : '';
+        trip = ch
+            ? `เหตุการณ์ระหว่างเดินทาง: ${t.ev.scene} · ฟราน${ch.did}${t.done.story ? ` · ${t.done.story}` : ''}${t.done.result ? ` (ระบบคิดแล้ว: ${t.done.result})` : ''}${fight} · เล่าฉากนี้ตามผลนี้ ห้ามเปลี่ยนผล`
+            : `เหตุการณ์ระหว่างเดินทาง: ${t.ev.scene} · ฟรานยังไม่ได้ตัดสินใจ เล่าแค่ตอนที่เจอ ห้ามตัดสินใจหรือเล่าผลแทน`;
+    }
+    const em = shownEmergency(S);
+    let alert = '';
+    if (em) {
+        const ch = em.done && em.ev.choices.find(c => c.id === em.done.opt);
+        const fight = ch?.foe && em.done.won !== false ? ` · เล่าให้ฟรานสู้กับ${ch.foe[0]} ${ch.foe[1]} ตัวจนชนะ แล้วใส่ ${ch.foe[0]} x${ch.foe[1]} ในบรรทัด prey` : '';
+        alert = !em.done
+            ? `⚠ เหตุฉุกเฉิน: ${em.ev.scene} (เหลือ ${em.ev.limit - em.replies} คำตอบก่อนสายเกินไป) · ${em.ev.limit - em.replies > 1 ? 'เล่าให้เร่งด่วน' : 'เล่าว่าวินาทีสุดท้ายแล้ว กำลังจะสายเกินแก้'} ฟรานยังไม่ได้เลือก ห้ามคลี่คลายหรือตัดสินใจแทน`
+            : `เหตุฉุกเฉิน: ${em.ev.scene} · ${ch ? `ฟราน${ch.did}` : 'ฟรานตัดสินใจไม่ทัน'} · ${em.done.story}${em.done.result ? ` (ระบบคิดแล้ว: ${em.done.result})` : ''}${fight} · เล่าตามผลนี้ ห้ามเปลี่ยนผล`;
+    }
+    const reach = Object.keys(cfg.killLevel).filter(r => v.lv >= cfg.killLevel[r]).pop();
     return [
         head, news, skills, `sp: ${v.sp}`,
         `HP ฟรานสูงสุด ${v.hp[1]} · MP ดาบสูงสุด ${v.mp[1]}`,
@@ -689,11 +1158,17 @@ export function promptText(S, messages, cfg, { reminder = true } = {}) {
         v.job ? `อาชีพฟราน: ${v.job.name} (ผลตอนต่อสู้: ${v.job.bonus})` : 'ฟรานยังไม่ได้ลงทะเบียนกิลด์ จึงยังไม่มีอาชีพและแรงก์',
         `เงินที่มี: ${money(v.gold)}${v.job ? ` · แรงก์กิลด์ ${RANKS[v.rank]}` : ''}${v.potions ? ` · ${cfg.potion.name} ${v.potions} ขวด` : ''}`,
         active.length ? `เควสต์กิลด์ที่รับไว้: ${active.map(q => `${q.name} (${q.have}/${q.n}${q.ready ? ' ครบแล้ว รอส่ง' : ''})`).join(', ')}` : '',
+        worn,
+        `พลังดาบ ATK ${v.sheet.atk.total} (เฉพาะตัวดาบ วิวัฒนาการแรงค์ ${v.sheet.rank} จากหินเวท ${v.cores}) · ฟราน DEF ${v.sheet.def.total}${v.sheet.vs?.alive ? ` · ${versusNote(v.sheet.vs)}` : ''}`,
+        `ตอนนี้ล้มมอนได้ถึงแรงก์ ${reach} และเป้าของเควสต์ที่รับไว้ · ถ้าผู้เล่นเล่าเองว่าชนะมอนที่เกินนี้ ให้มันยังไม่ตาย (หนีไปหรือฟรานต้องถอย) ห้ามใส่ใน prey · EXP มาจากมอนที่ล้มจริงเท่านั้น`,
+        trip, alert,
         prey && reminder ? 'มอนใน prey ของตาก่อนถูกนับแล้ว ตานี้ใส่ prey เฉพาะมอนที่เพิ่งตายใหม่ ถ้าไม่มีให้เว้นว่าง' : '',
         ...(!cfg.absorb
             ? ['ผลช่วงชิงมีเฉพาะที่แจ้งใน 【ผู้ประกาศ】 ด้านบน ถ้าด้านบนไม่มีแปลว่ายังไม่ได้ช่วงชิง ห้ามเขียนว่าช่วงชิงสำเร็จหรือล้มเหลว ห้ามประกาศว่าได้สกิลจากมอนสเตอร์ สกิลที่ไม่อยู่ในรายการ skills คือยังไม่มี แม้ข้อความก่อนหน้าจะบอกว่าได้']
             : [`ดาบดูดหินเวทของมอนใน prey เอง${cfg.absorbRate < 1 ? 'และอาจได้สกิลของมัน (บางก้อนไม่มี)' : 'และได้สกิลของมัน'} ระบบคิดผลและแจ้งใน 【ผู้ประกาศ】 ด้านบนเท่านั้น ห้ามเขียนเองว่าได้สกิลอะไรหรืออัปเลเวล สกิลที่ไม่อยู่ในรายการ skills คือยังไม่มี`,
-                ...(!v.unlocked
+                ...(!cfg.steal
+                    ? ['เรื่องนี้ไม่มีสกิลช่วงชิง ห้ามให้ใครใช้หรือเขียนว่าได้ ระหว่างสู้กับมอนที่ยังไม่ตาย ใส่บรรทัด foe: ชื่อมอน ในบล็อกสถานะ']
+                    : !v.unlocked
                     ? [`ช่วงชิงยังล็อก ได้จากหินเวทของ${cfg.unlockBoss}เท่านั้น ห้ามให้ใช้ช่วงชิงหรือเขียนว่ามีแล้ว`]
                     : v.weekly
                         ? [`ช่วงชิงใช้กับมอนหรือคนที่ยังไม่ตายก็ได้ ${v.stealWait ? `รอบนี้ใช้ไปแล้ว ใช้ได้อีกครั้งวันที่ ${v.day + v.stealWait}` : 'ตอนนี้พร้อมใช้'} ผลมีเฉพาะที่แจ้งใน 【ผู้ประกาศ】 ห้ามเขียนผลเอง`,

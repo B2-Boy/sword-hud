@@ -1,6 +1,7 @@
 // หน้าจอของหน้าต่างสถานะ: วาดใหม่ทั้งหน้าจากข้อมูลที่ engine คำนวณให้
-import { PANEL_CSS, SWORD_SVG } from './assets.js';
+import { PANEL_CSS, PARCH_CSS, swordFace } from './assets.js';
 import { HUNTING, RANKS, APTS, money, monsterSkills, gainText } from './engine.js';
+import { SLOTS } from './world.js';
 
 const TABS = ['ดาบ', 'ฟราน', 'สกิล', 'กระเป๋า', 'กิลด์'];
 const APT_COLORS = ['#f1d58a', '#9fe0a8', '#b48cff', '#e0656f'];
@@ -26,26 +27,27 @@ function bar(label, value, max, color) {
     fill.style.cssText = `width:${max > 0 ? Math.max(0, Math.min(100, value * 100 / max)) : 0}%;background:${color}`;
     return div('bar', div('bl', h('span', null, label), h('span', null, `${value} / ${max}`)), div('tr', fill));
 }
-const grid = items => div('grid', items.map(([label, value]) => div('box', h('span', null, label), h('b', null, String(value)))));
+const grid = items => div('grid', items.filter(Boolean).map(([label, value]) => div('box', h('span', null, label), h('b', null, String(value)))));
 
 export function renderPanel(root, ctx) {
-    root.innerHTML = `<style>${PANEL_CSS}</style>`;
-    const w = div('w');
+    root.innerHTML = `<style>${PANEL_CSS}${ctx.classic ? '' : PARCH_CSS}</style>`;
+    const w = div(ctx.classic ? 'w' : 'w parch');
     root.append(w);
-    const screens = { job: jobScreen, fuse: fuseScreen, edit: editScreen };
+    const screens = { job: jobScreen, fuse: fuseScreen, edit: editScreen, gear: gearScreen, image: imageScreen };
     (screens[ctx.ui.screen] ?? mainScreen)(w, ctx);
     if (ctx.ui.msg) w.append(div('toast', ctx.ui.msg));
 }
 
 // ---------- หน้าหลัก ----------
 
-function header({ v, cfg }) {
+function header({ v, cfg, act }) {
     const face = div('face');
-    face.innerHTML = SWORD_SVG;
-    return div('hd', face,
+    swordFace(face);
+    const change = h('button', { type: 'button', class: 'face-btn', title: 'เปลี่ยนรูปดาบ', 'aria-label': 'เปลี่ยนรูปดาบ', onclick: () => act.screen('image') }, face, h('i', null, '🖼'));
+    return div('hd', change,
         div('grow',
             div('nm', cfg.stages[0]?.[1] ?? ''),
-            div('muted', `โหมด${v.mode} · ช่วงชิง ${!v.unlocked ? '🔒' : v.stealWait ? `⏳ อีก ${v.stealWait} วัน` : `${v.odds}%`}`),
+            div('muted', `โหมด${v.mode}${!v.steal ? '' : ` · ช่วงชิง ${!v.unlocked ? '🔒' : v.stealWait ? `⏳ อีก ${v.stealWait} วัน` : `${v.odds}%`}`}`),
             h('div', { class: 'muted', id: 'loc' }, `📍 ${v.loc} · ${v.time}`)),
         div('lv', h('small', null, 'LEVEL'), String(v.lv)));
 }
@@ -53,6 +55,9 @@ function header({ v, cfg }) {
 function mainScreen(w, ctx) {
     const { v, cfg, ui, act, busy } = ctx;
     w.append(header(ctx));
+    if (v.emg) w.append(alarmBox(ctx));
+    if (v.rejected?.length) w.append(div('warn', `🚫 ไม่นับการล้ม ${v.rejected.join(', ')}: แรงก์สูงเกินกำลังตอนนี้`));
+    if (v.expFixed) w.append(div('nt', 'ระบบปรับ EXP ให้ตรงกับมอนที่ล้มได้จริง'));
     if (busy.requesting) w.append(div('warn', 'กำลังขอสถานะใหม่จากบอท...'));
     else if (v.missing && !busy.generating) {
         w.append(div('warn', div('grow', 'บอทไม่ได้ส่งสถานะในข้อความล่าสุด ค่าที่เห็นเป็นของตาก่อน'),
@@ -69,10 +74,17 @@ function mainScreen(w, ctx) {
             w.append(div('aim', button('wide', '🎯 เล็งช่วงชิงคนหรือมอนตรงหน้า', () => act.setInput('(อาจารย์เล็งคนตรงหน้าเป็นเป้าช่วงชิง แต่ยังไม่ได้ใช้)'))));
         }
     }
+    if (v.travel) w.append(tripBox(ctx));
     if (v.lockedPrey?.length) w.append(div('nt', `🔒 ${v.lockedPrey.join(', ')}: ${v.absorb ? 'ได้สกิลเฉพาะตอนถือเควสต์ใบประกาศหายาก' : 'ชิงสกิลได้เฉพาะตัวที่ล้มตอนถือเควสต์ใบประกาศหายาก'}`));
-    w.append(div('bars', bar('HP ฟราน', v.hp[0], v.hp[1], '#e0656f'), v.sword && bar('HP ดาบ', v.sword[0], v.sword[1], '#f0a35e'), bar('MP ดาบ', v.mp[0], v.mp[1], '#5aaefc')));
+    if (v.sheet && !ctx.classic) w.append(statusSheet(ctx));
+    else w.append(div('bars', bar('HP ฟราน', v.hp[0], v.hp[1], '#e0656f'), v.sword && bar('HP ดาบ', v.sword[0], v.sword[1], '#f0a35e'), bar('MP ดาบ', v.mp[0], v.mp[1], '#5aaefc')));
     if (v.sword && v.sword[0] < v.sword[1]) w.append(repairRow(ctx));
     if (cfg.full) w.append(jobCard(ctx));
+    if (cfg.full && !v.travel) {
+        const blocked = v.emg && !v.emg.done ? '⚠️ มีเหตุฉุกเฉินรออยู่ ออกเดินทางไม่ได้' : v.fighting ? '⚔️ กำลังต่อสู้อยู่ ออกเดินทางไม่ได้' : '';
+        w.append(div('gowrap', button('wide go', blocked || '🧭 ออกเดินทาง (เจอเหตุการณ์สุ่ม)',
+            () => act.run({ t: 'travel', roll: Math.random(), loot: Math.random() }, '', { screen: null }), busy.generating || !!blocked)));
+    }
 
     const sections = [tabSword, tabFran, tabSkills, tabBag, tabGuild];
     w.append(h('nav', null, TABS.map((name, i) => button(ui.tab === i ? 'on' : '', name, () => act.tab(i)))));
@@ -86,6 +98,58 @@ function mainScreen(w, ctx) {
     const active = v.quests?.filter(q => q.active) ?? [];
     if (v.quest) w.append(div('qs', h('b', null, 'ภารกิจ'), v.quest));
     if (active.length) w.append(div('qs', h('b', null, 'เควสต์'), active.map(q => `${q.name} ${q.have}/${q.n}`).join(' · ')));
+}
+
+// ---------- หน้าต่างสเตตัส (แผ่นกระดาษขอบเขียว) ----------
+
+// เส้นใต้แต่ละช่องทำหน้าที่เป็นหลอดค่าไปด้วย: เต็มเส้น = ค่าเต็ม
+function gauge(value, max) {
+    const fill = h('i');
+    fill.style.width = `${max > 0 ? Math.max(0, Math.min(100, value * 100 / max)) : 0}%`;
+    return div('gauge', fill);
+}
+function statusSheet({ v, ui, act }) {
+    const s = v.sheet;
+    const stat = (key, label, sum) => h('button', {
+        type: 'button', class: ui.stat === key ? 'prow tap open' : 'prow tap', 'data-stat': key, 'aria-expanded': String(ui.stat === key),
+        onclick: () => act.set({ stat: ui.stat === key ? null : key }),
+    }, h('span', null, label), h('b', null, String(sum.total)), div('gauge', h('i')));
+    const pool = (label, [value, max]) => h('div', { class: value * 4 <= max ? 'prow low' : 'prow' }, h('span', null, label), h('b', null, `${value}/${max}`), gauge(value, max));
+    const small = (label, value) => div('paper small', h('span', null, label), h('b', null, String(value)));
+    const big = div('paper big', stat('atk', 'พลังโจมตี', s.atk), stat('def', 'พลังป้องกัน', s.def),
+        pool('พลังเวทที่มี', v.mp), v.sword && pool('ความทนทาน', v.sword), pool('HP ฟราน', v.hp));
+    const side = div('minis',
+        small('วิวัฒนาการ', `แรงค์ ${s.rank}`),
+        small('ค่าหินเวท', s.next ? `${s.cores}/${s.next}` : `${s.cores} เต็ม`),
+        small('เมมโมรี่', `${v.skills.length} สกิล`),
+        small('แต้ม', v.sp));
+    const box = h('div', { class: 'sheet', id: 'sheet' }, big, side);
+    if (s[ui.stat]) {
+        box.append(div('paper why', h('b', null, ui.stat === 'atk' ? `ATK ${s.atk.total} มาจาก` : `DEF ${s.def.total} มาจาก`),
+            ...s[ui.stat].parts.map(([name, n]) => div('part', h('span', null, name), h('span', null, `${n > 0 ? '+' : ''}${n}`)))));
+    }
+    if (s.vs) {
+        const x = s.vs, sign = n => (n > 0 ? `+${n}` : `${n}`);
+        box.append(div('paper vs',
+            div('who', h('b', null, `${x.alive ? 'ตรงหน้า' : 'ตัวที่เพิ่งล้ม'}: ${x.name}`), h('small', null, `แรงก์ ${x.rank}${x.boss ? ' บอส' : ''} · ATK ${x.atk} · DEF ${x.def}`)),
+            h('span', { class: x.dice > 0 ? 'good' : x.dice < 0 ? 'bad' : 'even' }, `เต๋า ${sign(x.dice)}`),
+            h('span', { class: x.dmg < 0 ? 'good' : x.dmg > 0 ? 'bad' : 'even' }, x.dmg ? `โดน ${sign(x.dmg)}%` : 'โดนปกติ')));
+    }
+    return box;
+}
+
+function imageScreen(w, { ui, act }) {
+    const shot = div('face shot');
+    swordFace(shot);
+    const input = h('input', { type: 'file', accept: 'image/*', id: 'sword-file', onchange: e => e.target.files[0] && act.picture(e.target.files[0], ui.cut !== false) });
+    const cut = h('input', { type: 'checkbox', id: 'sword-cut', checked: ui.cut !== false, onchange: e => { ui.cut = e.target.checked; } });
+    w.append(div('page', back(act),
+        div('', div('muted', 'ใช้กับแชทเฮด หัวหน้าต่าง และอนิเมชัน'), h('h1', null, 'รูปดาบ')),
+        shot,
+        h('label', { class: 'main-btn pickfile' }, 'เลือกรูปจากเครื่อง', input),
+        h('label', { class: 'cut' }, cut, 'ลบพื้นหลังสีขาวให้'),
+        div('muted', 'รูปเก็บอยู่ในเครื่องนี้เท่านั้น'),
+        button('wide', 'ใช้รูปเดิม', () => act.plainSword())));
 }
 
 function absorbBox({ v }) {
@@ -109,17 +173,19 @@ function huntBox({ v, ui, act }) {
         return box;
     }
     const steal = (label, only) => div('two', button('', `⚔️ ${label} · โอกาส ${v.odds}%`, () => {
-        if (ui.spinning || !act.hunt(only)) return;
+        if (ui.spinning) return;
+        const shown = act.hunt(only);
+        if (!shown) return;
         // ผลทอยบันทึกแล้ว แอนิเมชันแค่ถ่วงเวลาก่อนเปิดเผย
         ui.spinning = true;
         const spin = div('spin', '…');
         box.replaceChildren(div('ht', 'กำลังช่วงชิง...'), spin);
         const tick = setInterval(() => { spin.textContent = 1 + Math.floor(Math.random() * 100); }, 70);
-        setTimeout(() => {
+        Promise.all([shown, new Promise(done => setTimeout(done, 900))]).then(() => {
             clearInterval(tick);
             ui.spinning = false;
             act.update();
-        }, 900);
+        });
     }));
     box.append(div('chips', v.prey.flatMap(p => p.skills.map(([name, lv]) => h('span', { class: 'chip' }, `${v.prey.length > 1 ? `${p.name} · ` : ''}${name} Lv.${lv}`)))));
     // มีรอบพัก: ได้ครั้งเดียว จึงต้องเลือกเป้าหมายเดียว
@@ -129,6 +195,41 @@ function huntBox({ v, ui, act }) {
     box.append(div('hn', !v.absorb ? 'ทอยแยกทีละสกิล · ได้เลเวลตามแรงก์มอน · กดได้ครั้งเดียว'
         : v.weekly ? `ไม่ต้องฆ่า ใช้กับคนก็ได้ · ${every}${v.stealPenalty > 1 ? ` · โอกาสหาร ${v.stealPenalty} เพราะไม่ใช่การฆ่า` : ''}`
         : 'ดึงจากตัวที่ยังไม่ตาย ได้แล้วมันจะเสียสกิลนั้น ลองได้ครั้งเดียวต่อการต่อสู้'));
+    return box;
+}
+
+function alarmBox({ v, act, busy }) {
+    const e = v.emg, d = e.done;
+    const head = div('tt', h('b', null, `${e.icon} ${e.title}`), h('span', null, !d ? `เหลือ ${e.left} ตอบ` : d.opt === null ? 'ไม่ทัน' : d.won === false ? 'พลาด' : 'รอดแล้ว'));
+    if (!d) {
+        return div('emg', head, div('tx', e.text),
+            e.choices.map(c => button('opt', `${c.label}${c.chance === undefined ? '' : ` · โอกาส ${c.chance}%`}${c.ok ? '' : ` (${c.why})`}`,
+                () => act.run({ t: 'rescue', emg: e.id, opt: c.id, roll: Math.random(), loot: Math.random() }, '', { screen: null }), !c.ok || busy.generating)));
+    }
+    return div('emg over', head,
+        d.story ? div(d.won === false ? 'rr no' : 'rr ok', d.story) : null,
+        d.result ? div('got', d.result) : null,
+        button('main-btn', 'ให้บอทเล่าฉากนี้', () => act.tell(e.line || '*ตั้งตัวแล้วมองสถานการณ์ตรงหน้า*'), busy.generating),
+        div('hn', 'หรือปิดหน้าต่างแล้วพิมพ์เองก็ได้ บอทรู้ผลแล้ว'));
+}
+
+function tripBox({ v, act, busy }) {
+    const t = v.travel;
+    const box = h('div', { class: 'trip', id: 'trip' }, div('tt', `${t.icon} ${t.title}`), div('tx', t.text));
+    if (!t.done) {
+        for (const c of t.choices) {
+            const odds = c.chance === undefined ? '' : ` · โอกาส ${c.chance}%`;
+            const why = c.ok ? '' : ` (${c.why})`;
+            box.append(button('opt', `${c.label}${odds}${why}`, () => act.run(
+                { t: 'pick', travel: t.id, opt: c.id, roll: Math.random(), loot: Math.random() }, '', { screen: c.open }), !c.ok || busy.generating));
+        }
+        return box;
+    }
+    const failed = t.done.won === false;
+    if (t.done.story) box.append(div(failed ? 'rr no' : 'rr ok', t.done.story));
+    if (t.done.result) box.append(div('got', t.done.result));
+    box.append(button('main-btn', 'ให้บอทเล่าฉากนี้', () => act.tell(t.line), busy.generating),
+        div('hn', 'หรือปิดหน้าต่างแล้วพิมพ์เองก็ได้ บอทรู้ผลแล้ว'));
     return box;
 }
 
@@ -155,21 +256,45 @@ function repairRow({ v, cfg, act }) {
 
 function tabSword(s, { v }) {
     s.append(bar('EXP', v.exp[0], v.exp[1], '#f1d58a'),
-        grid([['โอกาสช่วงชิง', v.unlocked ? `${v.odds}%` : '🔒'], ['แต้มสกิล', v.sp], ['แก่นที่ดูดแล้ว', v.cores], ['โหมด', v.mode]]));
+        grid([v.steal && ['โอกาสช่วงชิง', v.unlocked ? `${v.odds}%` : '🔒'], ['แต้มสกิล', v.sp], ['แก่นที่ดูดแล้ว', v.cores], ['โหมด', v.mode]]));
 }
 
-function tabFran(s, { v, cfg }) {
+function tabFran(s, { v, cfg, act }) {
     const bond = v.bond >= 90 ? 'ใจเดียวกัน' : v.bond >= 70 ? 'ครอบครัว' : v.bond >= 40 ? 'คู่หู' : v.bond >= 20 ? 'เริ่มเชื่อใจ' : 'ยังระแวง';
     s.append(bar(`ความผูกพัน · ${bond}`, v.bond, 100, '#ff9ec4'),
         grid([['เลเวลฟราน', v.franLv], ['อารมณ์ตอนนี้', v.mood],
             ...(cfg.full ? [['อาชีพ', v.job?.name ?? '-'], ['แรงก์กิลด์', v.job ? RANKS[v.rank] : '-']] : [])]));
+    if (!cfg.full) return;
+    s.append(...[div('title', 'อุปกรณ์สวมใส่'),
+        div('eqs', v.slots.map(x => div(x.item ? 'eq on' : 'eq',
+            h('span', null, x.label), h('b', null, x.item?.name ?? 'ว่าง'), h('small', null, x.item?.fxText ?? '-')))),
+        defLine(v), tags(v.res),
+        ...setLines(v),
+        button('wide', '⚒️ สั่งทำ / เปลี่ยนอุปกรณ์', () => act.screen('gear'))].filter(Boolean));
 }
+
+// แสดงเฉพาะชุดที่ใส่อยู่อย่างน้อยหนึ่งชิ้น
+const setLines = v => v.sets.filter(x => x.have).map(x => div(x.full ? 'setl full' : 'setl', `${x.name} ${x.have}/${x.size} · ${x.full ? 'ได้' : 'ครบชุดได้'}${x.bonus}: ${x.fxText}`));
+
+const SKILL_GROUPS = [['พื้นฐาน', 'พื้นฐาน'], ['ดาบ', '⚔️ สายดาบ'], ['เวท', '✨ สายเวท'], ['ว่องไว', '💨 สายว่องไว'], ['ทรหด', '🛡️ สายทรหด']];
 
 function tabSkills(s, ctx) {
     const { v, cfg, ui, act } = ctx;
-    s.append(div('h', `แตะสกิลเพื่อดูรายละเอียดหรืออัปเกรด · แต้มเหลือ ${v.sp}`));
-    if (!v.unlocked) s.append(div('nt', `🔒 ช่วงชิง: ปลดเมื่อดูดหินเวทของ${cfg.unlockBoss}${cfg.unlockHint ? ` (${cfg.unlockHint})` : ''}`));
-    for (const x of v.skills) s.append(skillRow(x, ctx));
+    s.append(div('h', `แตะสกิลเพื่อดูหรืออัปเกรด · แต้มเหลือ ${v.sp}`));
+    if (v.steal && !v.unlocked) s.append(div('nt', `🔒 ช่วงชิง: ปลดเมื่อดูดหินเวทของ${cfg.unlockBoss}${cfg.unlockHint ? ` (${cfg.unlockHint})` : ''}`));
+    if (v.skills.length <= 10) s.append(skillGrid(v.skills, ctx));
+    else {
+        // สกิลเยอะ: แยกหมวดพับได้ เปิดทีละหมวด (เริ่มที่หมวดที่มีสกิลใหม่)
+        const kind = name => Object.keys(cfg.apt).find(k => cfg.apt[k].includes(name)) ?? 'พื้นฐาน';
+        const groups = SKILL_GROUPS.map(([key, label]) => ({ key, label, list: v.skills.filter(x => kind(x.name) === key) })).filter(g => g.list.length);
+        const open = ui.cat ?? (groups.find(g => g.list.some(x => x.fresh)) ?? groups[0]).key;
+        for (const g of groups) {
+            const on = g.key === open;
+            s.append(h('button', { type: 'button', class: on ? 'cat on' : 'cat', 'data-cat': g.key, 'aria-expanded': String(on), onclick: () => act.cat(g.key, on) },
+                h('b', null, g.label), g.list.some(x => x.fresh) && h('span', { class: 'fresh' }, 'ใหม่!'), h('small', null, `${g.list.length} สกิล ${on ? '▴' : '▾'}`)));
+            if (on) s.append(skillGrid(g.list, ctx));
+        }
+    }
     if (cfg.full && cfg.recipes.length) s.append(button('wide', 'หลอมรวมสกิล', () => act.screen('fuse')));
 
     const owned = new Set(v.skills.map(x => x.name));
@@ -179,21 +304,38 @@ function tabSkills(s, ctx) {
     if (!ui.dex) return;
     for (const [name, rank, a, b, boss] of cfg.monsters) {
         s.append(div('mon', h('b', null, `${name} (${rank}${boss ? ' · บอส' : ''})`),
-            [a, b, ...(cfg.absorb && name === cfg.unlockBoss ? [HUNTING] : [])].map(n => h('span', { class: owned.has(n) ? 'core got' : 'core' }, owned.has(n) ? n : '???'))));
+            [a, b, ...(cfg.steal && cfg.absorb && name === cfg.unlockBoss ? [HUNTING] : [])].map(n => h('span', { class: owned.has(n) ? 'core got' : 'core' }, owned.has(n) ? n : '???'))));
     }
 }
 
-function skillRow(x, { v, ui, act }) {
-    const [type, desc, mp] = x.info;
-    const hunting = x.name === HUNTING;
-    const open = ui.open === x.name;
-    const left = h('span', null, x.name, h('span', { class: 'pips' }, '●'.repeat(Math.min(10, x.lv))), x.fresh && h('span', { class: 'fresh' }, 'ใหม่!'));
-    const top = h('button', { type: 'button', class: 'top', onclick: () => act.set({ open: open ? '' : x.name }) },
-        left, h('em', null, hunting ? `โอกาส ${v.odds}%` : type === 'ติดตัว' ? 'ติดตัว' : mpText(mp)));
-    const more = div('more', div('', `${type} · Lv.${x.lv} · ${desc}`));
+function skillGrid(list, ctx) {
+    const grid = div('tiles'), at = list.findIndex(x => x.name === ctx.ui.open);
+    const rowEnd = at < 0 ? -1 : Math.min(at | 1, list.length - 1);   // กล่องรายละเอียดอยู่ใต้แถวของปุ่มที่แตะ
+    list.forEach((x, i) => {
+        grid.append(skillTile(x, ctx));
+        if (i === rowEnd) grid.append(skillDetail(list[at], ctx));
+    });
+    return grid;
+}
+
+const skillCost = (x, v) => x.name === HUNTING ? `โอกาส ${v.odds}%` : x.info[0] === 'ติดตัว' ? 'ติดตัว' : mpText(x.info[2]);
+
+function skillTile(x, { v, ui, act }) {
+    const on = ui.open === x.name;
+    return h('button', { type: 'button', class: on ? 'tile on' : 'tile', 'aria-expanded': String(on), onclick: () => act.set({ open: on ? '' : x.name }) },
+        h('b', null, x.name), h('i', null, `Lv.${x.lv}`), h('small', null, skillCost(x, v), x.fresh && h('span', { class: 'fresh' }, 'ใหม่!')));
+}
+
+function skillDetail(x, { v, act }) {
+    const [type, desc] = x.info;
+    const more = div('more', h('b', null, `${x.name} · Lv.${x.lv}`), div('', `${type} · ${desc}`));
     if (type === 'ใช้งาน') more.append(button('act', 'ใช้สกิล', () => act.setInput(`(อาจารย์ใช้สกิล ${x.name})`)));
-    if (v.sp > 0 && x.lv < 10) more.append(button('act', 'อัปเกรด 1 แต้ม', () => act.run({ t: 'up', name: x.name, from: x.lv }, `อัปเกรด ${x.name} เป็น Lv.${x.lv + 1} แล้ว`)));
-    return div(open ? 'sk open' : 'sk', top, more);
+    if (x.lv < 10) {
+        const short = x.cost - v.sp;
+        more.append(button('act', short > 0 ? `อัปเกรด ${x.cost} แต้ม (ขาด ${short})` : `อัปเกรด ${x.cost} แต้ม`,
+            () => act.run({ t: 'up', name: x.name, from: x.lv, rule: 2 }, `อัปเกรด ${x.name} เป็น Lv.${x.lv + 1} แล้ว`), short > 0));
+    }
+    return div('sk open detail', more);
 }
 
 function tabBag(s, { v, cfg, act }) {
@@ -204,7 +346,7 @@ function tabBag(s, { v, cfg, act }) {
         s.append(div(held ? 'item hl' : 'item',
             div('qty', `×${item.qty}`),
             div('grow', h('b', null, item.name),
-                held ? h('span', { class: 'ok-text muted' }, `เก็บไว้ส่งเควสต์ (${Math.min(item.qty, item.need)}/${item.need})`)
+                held ? h('span', { class: 'ok-text muted' }, `เก็บไว้${item.forQuest ? 'ส่งเควสต์' : 'ทำอุปกรณ์'} (${Math.min(item.qty, item.need)}/${item.need})`)
                     : h('span', { class: 'muted' }, `ชิ้นละ ${money(item.price)}`)),
             item.free > 0
                 ? button('alt-btn', `ขาย +${money(item.free * item.price)}`, () => act.run({ t: 'sell', list: [[item.name, item.free]] }, `ขาย ${item.name} แล้ว`))
@@ -259,6 +401,45 @@ function tabGuild(s, { v, cfg, act }) {
 }
 
 // ---------- หน้าย่อย ----------
+
+// พลังป้องกันรวมของชุดที่ใส่อยู่
+const defLine = v => (v.def ? div('defl', `🛡️ พลังป้องกัน ${v.def} จากชุด · รวมอยู่ใน DEF แล้ว`) : null);
+const tags = list => (list?.length ? div('res', list.map(r => h('span', null, r))) : null);
+
+function gearScreen(w, { v, cfg, ui, act }) {
+    const groups = [
+        ...Object.entries(cfg.gearSets).map(([key, set]) => ({ key, name: set.short ?? set.name, set: v.sets.find(x => x.key === key), list: v.gear.filter(g => g.set === key) })),
+        { key: '', name: 'ทั่วไป', list: v.gear.filter(g => !g.set) },
+    ];
+    const at = groups.find(x => x.key === ui.gset) ?? groups.find(x => x.list.some(g => g.ready))
+        ?? groups.find(x => x.list.some(g => g.worn)) ?? groups[groups.length - 1];
+    const page = div('page', button('back', '‹ กลับ', () => act.screen(null)),
+        div('row', div('', div('muted', 'ช่างตีเหล็กกัลลัส'), h('h1', null, 'อุปกรณ์ของฟราน')), h('span', { class: 'gold' }, money(v.gold))),
+        v.discount ? div('sale', `กัลลัสอยู่ตรงหน้า ค่าแรงลด ${v.discount}%`) : null,
+        defLine(v),
+        div('gtabs', groups.map(x => button(x === at ? 'on' : '', x.set ? `${x.name} ${x.set.have}/${x.set.size}` : x.name, () => act.set({ gset: x.key })))),
+        at.set ? div(at.set.full ? 'setl full' : 'setl', `${at.set.full ? '✨ ได้' : 'ครบชุดได้'}${at.set.bonus}: ${at.set.fxText}`) : null,
+        at.set?.note ? div('muted', at.set.note) : null);
+    w.append(page);
+    const slotName = Object.fromEntries(SLOTS);
+    for (const g of at.list) {
+        let side;
+        if (g.worn) side = div('side ok-text', 'ใส่อยู่');
+        else if (g.owns) side = button('alt-btn', 'ใส่', () => act.run({ t: 'wear', gear: g.id }, `ใส่${g.name}แล้ว`));
+        else if (g.locked) side = div('side no-text', `ต้องแรงก์ ${g.rank}`);
+        else side = button('alt-btn', `สั่งทำ ${money(g.price)}`, () => act.run({ t: 'craft', gear: g.id }, `ได้${g.name}แล้ว ฟรานใส่ให้เลย`), !g.ready);
+        const card = div(g.worn ? 'gearc worn' : 'gearc',
+            div('row', div('grow', h('b', null, g.name), div('muted', `${slotName[g.slot]} · ${g.fxText}${g.dur ? ` · ทนทาน ${g.dur}` : ''}`)), side),
+            tags(g.res));
+        if (!g.owns) {
+            card.append(div('mats', g.needs.map(([item, have, n]) => h('span', { class: have >= n ? 'mat ok' : 'mat' }, `${item} ${Math.min(have, n)}/${n}`)),
+                v.gold < g.price && h('span', { class: 'mat' }, `เงินขาด ${money(g.price - v.gold)}`)),
+                button(g.pinned ? 'pin on' : 'pin', g.pinned ? '📌 เก็บวัตถุดิบไว้อยู่ (แตะเพื่อเลิก)' : '📌 เก็บวัตถุดิบไว้ ไม่ให้ขาย', () => act.run({ t: 'pin', gear: g.id }, '')));
+        }
+        page.append(card);
+    }
+    page.append(div('muted', 'วัตถุดิบได้จากการล้มมอนหรือเหตุการณ์ระหว่างเดินทาง ใส่แล้วบอทจะรู้ในตาถัดไป'));
+}
 
 const back = (act, label = '‹ กลับ') => button('back', label, () => act.screen(null));
 
@@ -349,7 +530,7 @@ function editScreen(w, { v, cfg, ui, act }) {
         act.update();
     })));
     const have = new Set(current.map(s => s.name));
-    const names = [...new Set([...Object.keys(cfg.skills), ...cfg.recipes.filter(r => !r.secret).map(r => r.name)])].filter(n => !have.has(n));
+    const names = [...new Set([...Object.keys(cfg.skills), ...cfg.recipes.filter(r => !r.secret).map(r => r.name)])].filter(n => !have.has(n) && (cfg.steal || n !== HUNTING));
     const pick = h('select', { 'aria-label': 'เลือกสกิลที่จะเพิ่ม' }, h('option', { value: '' }, 'เลือกสกิลที่จะเพิ่ม'), names.map(n => h('option', { value: n }, n)));
     const add = button('alt-btn', 'เพิ่ม', () => {
         if (!pick.value) return;

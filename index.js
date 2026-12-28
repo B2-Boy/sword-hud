@@ -1,8 +1,9 @@
 // แชทเฮดสถานะดาบ: อ่านบล็อก <sword_status> จากแชต แสดงในหน้าต่างลอย คิดระบบเกม และส่งค่าที่ยืนยันให้บอทผ่าน prompt
-import { makeCfg, compute, viewOf, promptText, rollHunt, scrubClaims, statusBlock, parseFields, lastBot, clean, has, gainText } from './engine.js';
+import { makeCfg, compute, viewOf, promptText, rollHunt, scrubClaims, statusBlock, parseFields, lastBot, clean, has, RULE } from './engine.js';
 import { renderPanel } from './panel.js';
 import { runForm } from './form.js';
-import { SWORD_SVG, PANEL_CSS, FORM_CSS } from './assets.js';
+import { swordFace, setSwordImage, readPicture, PANEL_CSS, FORM_CSS } from './assets.js';
+import { playAbsorb, playSteal, playLevelUp, playAlarm, clearFx } from './fx.js';
 
 const KEY = 'sword_hud';
 const IDS = 'sword_hud_ids';
@@ -15,6 +16,9 @@ const ctx = () => SillyTavern.getContext();
 const icon = path => `<svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${path}</svg>`;
 
 let head, win, trash, root, drag = null, unseen = false, seen = '', painted = '';
+let shownLv = null;   // เลเวลที่หน้าจอรู้แล้ว ใช้บอกว่าเพิ่งเลเวลอัป
+let freshReply = -1;  // ข้อความที่เพิ่งได้คำตอบใหม่: เล่นอนิเมชันเฉพาะอันนี้ (ลบหรือปัดย้อนกลับไม่เล่นซ้ำ)
+let shownAlarm = '';  // เหตุฉุกเฉินที่เตือนไปแล้ว
 const ui = { tab: 0, screen: null, open: '', dex: false, pick: null, draft: null, msg: '', spinning: false };
 // SillyTavern ตั้ง data-generating ที่ body ระหว่างรอคำตอบ
 const busy = { get generating() { return document.body.dataset.generating === 'true'; }, requesting: false };
@@ -44,7 +48,7 @@ const journal = () => ctx().chatMetadata[KEY]?.journal ?? [];
 const persist = () => ctx().saveChat();
 const adapt = m => ({
     isUser: !!m.is_user, isSystem: !!m.is_system, isNarrator: m.extra?.type === 'narrator', mes: m.mes ?? '',
-    hunt: readData(m).sword_hunt ?? null, seed: readData(m).seed, statusTs: readData(m).status_ts ?? 0, anchors: m[IDS] ?? [],
+    hunt: readData(m).sword_hunt ?? null, seed: readData(m).seed, rule: readData(m).rule ?? 0, statusTs: readData(m).status_ts ?? 0, anchors: m[IDS] ?? [],
 });
 
 // ตอนปัดขอคำตอบใหม่ SillyTavern ชี้ swipe_id ไปช่องที่ยังไม่มีคำตอบ ข้อความที่ค้างอยู่เป็นของเก่าและช่องใหม่ยังไม่มีเมล็ดสุ่ม
@@ -63,14 +67,16 @@ function view() {
     return { ...s, v: viewOf(s.S, s.messages, s.cfg) };
 }
 const isForm = v => !v.started && ctx().chat.length === 1 && START.test(ctx().chat[0].mes);
+// การ์ดที่มีบทนำยาว (<sword_intro>) ไม่เปิดฟอร์มทับเอง ให้อ่านก่อนแล้วแตะดาบ
+const hasIntro = () => /<sword_intro\b/i.test(ctx().chat[0]?.mes ?? '');
 
 // เมล็ดสุ่มของหินเวท: ใส่ครั้งเดียวตอนคำตอบมาถึง เก็บไว้กับคำตอบ (แยกทุก swipe) คิดใหม่กี่รอบก็ได้ผลเดิม
 // คำตอบที่มาก่อนรุ่นนี้ไม่มีเมล็ด จึงได้สกิลแน่นอนเหมือนเดิม ไม่ย้อนแก้ของเก่า
 function sow(i) {
     const m = ctx().chat[i];
     if (!m || m.is_user || m.is_system || !isSwordChat() || readData(m).seed !== undefined) return;
-    if (!(makeCfg(cardCfg()).absorbRate < 1)) return;   // การ์ดที่ไม่สุ่มไม่ใส่เมล็ด เปลี่ยนเป็นการ์ดใหม่ทีหลังก็ไม่ย้อนทอยของเก่า
-    writeData(m, { seed: Math.random().toString(36).slice(2, 10) });
+    if (!makeCfg(cardCfg()).full) return;   // การ์ดเก่าไม่มีกติกาเหล่านี้
+    writeData(m, { seed: Math.random().toString(36).slice(2, 10), rule: RULE });
 }
 
 // บอทบางครั้งประกาศผลช่วงชิงเองก่อนระบบจะทอย: ตัดออกจากคำตอบ ของเดิมเก็บไว้ใน sword_cut
@@ -82,7 +88,7 @@ function scrub(i) {
     const S = compute({ messages, journal: journal(), cfg, upTo: i - 1 });
     if (!S.started) return;
     const prev = messages.slice(0, i).findLast(x => !x.isUser && !x.isSystem && !x.isNarrator);
-    const { text, cut } = scrubClaims(m.mes, S, prev?.hunt ?? null, cfg, readData(m).sword_hunt ?? null, readData(m).seed);
+    const { text, cut } = scrubClaims(m.mes, S, prev?.hunt ?? null, cfg, readData(m).sword_hunt ?? null, readData(m).seed, readData(m).rule);
     if (!cut.length) return;
     writeData(m, { sword_cut: cut });
     m.mes = text;
@@ -135,19 +141,25 @@ const act = {
     },
     hunt(only) {
         const { v } = view();
-        const result = rollHunt(v, undefined, only);
-        if (!result) {
+        const rolled = rollHunt(v, undefined, only);
+        if (!rolled) {
             toastr.info(v.absorb ? 'ช้าไป การต่อสู้นั้นผ่านไปแล้ว' : 'ช้าไป ซากของเป้าหมายสลายไปแล้ว');
             paint();
             return false;
         }
+        const { tries, ...result } = rolled;   // tries ใช้กับอนิเมชันอย่างเดียว ไม่เก็บลงแชต
         const m = ctx().chat[v.statusAt];
         const old = readData(m).sword_hunt;
         const steal = result.steal && [...(old?.steal ?? []), ...result.steal];
         writeData(m, { sword_hunt: { ...result, log: [...(old?.log ?? []), ...result.log], lines: [...(old?.lines ?? []), ...result.lines], ...(steal ? { steal } : {}) } });
         persist();
         badge();
-        return true;
+        return playSteal(tries, v.odds);   // Promise ที่จบตอนเฉลยผล
+    },
+    async tell(text) {
+        if (busy.generating || busy.requesting) return toastr.info('รอให้บอทตอบเสร็จก่อน');
+        closeWin();
+        await ctx().executeSlashCommandsWithOptions(`/send ${clean(text)}|/trigger`);
     },
     setInput(text) {
         const box = document.getElementById('send_textarea');
@@ -158,9 +170,37 @@ const act = {
     tab(i) {
         Object.assign(ui, { tab: i, msg: '' });
         paint();
+        // เลื่อนให้แถบแท็บขึ้นมาอยู่บนสุด เนื้อหาของแท็บจะได้ไม่หลุดใต้จอ
+        const nav = root.querySelector('nav'), body = win.querySelector('.sword-hud-body');
+        if (nav) body.scrollTop += nav.getBoundingClientRect().top - body.getBoundingClientRect().top;
     },
     set(patch) {
         Object.assign(ui, { msg: '' }, patch);
+        paint();
+    },
+    cat(key, isOpen) {
+        // สลับหมวดสกิล: หัวหมวดที่แตะต้องอยู่ที่เดิมบนจอ แม้หมวดด้านบนจะยุบ
+        const body = win.querySelector('.sword-hud-body'), top = () => root.querySelector(`[data-cat="${key}"]`)?.getBoundingClientRect().top;
+        const before = top();
+        Object.assign(ui, { cat: isOpen ? '' : key, open: '', msg: '' });
+        paint();
+        const now = top();
+        if (before !== undefined && now !== undefined) body.scrollTop += now - before;
+    },
+    async picture(file, cut) {
+        try {
+            settings().image = await readPicture(file, cut);
+        } catch {
+            return toastr.warning('เปิดรูปนี้ไม่ได้ ลองรูป png หรือ jpg', 'รูปดาบ');
+        }
+        ctx().saveSettingsDebounced();
+        ui.msg = 'เปลี่ยนรูปดาบแล้ว';
+        paint();
+    },
+    plainSword() {
+        settings().image = '';
+        ctx().saveSettingsDebounced();
+        ui.msg = 'กลับไปใช้รูปดาบเดิมแล้ว';
         paint();
     },
     screen(name) {
@@ -198,6 +238,7 @@ const act = {
             m.mes = `${m.mes.replace(STATUS_ANY, '').trimEnd()}\n\n<sword_status>\n${block.trim()}\n</sword_status>`;
             if (m.swipes) m.swipes[m.swipe_id ?? 0] = m.mes;
             writeData(m, { status_ts: Date.now() });
+            freshReply = i;
             c.updateMessageBlock(i, m);
             await persist();
             ui.msg = 'ได้สถานะใหม่แล้ว';
@@ -240,28 +281,34 @@ function paintOther(form) {
 function paint(known) {
     if (!isSwordChat()) return;
     const { v, cfg } = known ?? view();
+    drawFace();
     win.querySelector('.sword-hud-edit').hidden = !v.started;
     win.querySelector('.sword-hud-refresh').hidden = isForm(v) || !ctx().chat.length;
     if (!v.started) return paintOther(isForm(v));
-    const key = JSON.stringify([v, cfg.version, busy.generating, busy.requesting, ui]);
+    const classic = !!settings().classic;
+    const image = settings().image ?? '';
+    const key = JSON.stringify([v, cfg.version, busy.generating, busy.requesting, ui, classic, image]);
     if (painted === key) return;
-    const fresh = !painted.startsWith('{');
+    const fresh = !painted.startsWith('[');   // เพิ่งเปลี่ยนมาจากฟอร์มหรือหน้ารอ
     painted = key;
-    renderPanel(root, { v, cfg, ui, act, busy });
+    renderPanel(root, { v, cfg, ui, act, busy, classic });
     if (fresh) toTop();
 }
 
 function drawFace() {
-    const face = head.querySelector('.sword-hud-face');
-    face.innerHTML = SWORD_SVG;
+    setSwordImage(settings().image);
+    swordFace(head.querySelector('.sword-hud-face'));
 }
 
 function badge(known) {
     const v = known ?? view().v;
     let text = '';
-    if (v.canHunt) text = '!';
+    const urgent = !!v.emg && !v.emg.done;
+    if (urgent) text = '⚠';
+    else if (v.canHunt || (win.hidden && isForm(v))) text = '!';
     else if (unseen && win.hidden) text = '•';
     head.querySelector('.sword-hud-badge').textContent = text;
+    head.classList.toggle('alarm', urgent);
 }
 
 function refresh() {
@@ -270,6 +317,7 @@ function refresh() {
     if (!active) {
         win.hidden = true;
         seen = painted = '';
+        shownLv = null;
         return;
     }
     // ระหว่างรอคำตอบจากการปัด ค้างหน้าจอเดิมไว้ ไม่คิดใหม่และไม่แจ้งเตือน
@@ -280,17 +328,26 @@ function refresh() {
     const key = v.started ? `${v.statusAt}:${swipeKey(m)}:${statusBlock(m.mes)}` : form ? 'form' : 'wait';
     if (key !== seen) {
         if (v.started && seen && win.hidden) unseen = true;
-        // ได้สกิลจากหินเวทตอนหน้าต่างปิดอยู่: เด้งบอกหนึ่งครั้ง
-        if (v.started && seen && win.hidden && v.absorbed?.length) {
-            const gains = v.absorbed.flatMap(a => a.gains.map(gainText));
-            if (gains.length) toastr.success(gains.join(' · '), '✨ ดูดหินเวท');
-            else toastr.info('หินเวทรอบนี้ไม่มีสกิล', '✨ ดูดหินเวท');
+        // คำตอบใหม่: เล่นอนิเมชันดูดหินเวทและเลเวลอัป (เปิดแชตครั้งแรก ลบข้อความ หรือปัดย้อนกลับไม่เล่น)
+        if (v.started && shownLv !== null && v.statusAt === freshReply) {
+            freshReply = -1;
+            if (v.absorbed?.length) playAbsorb(v.absorbed);
+            if (v.lv > shownLv) playLevelUp(shownLv, v.lv);
+            if (v.rejected?.length) toastr.warning(`ไม่นับการล้ม ${v.rejected.join(', ')} (แรงก์เกินกำลัง)`, 'ระบบดาบ');
         }
         if (seen && !busy.requesting && ui.msg !== 'ได้สถานะใหม่แล้ว') ui.msg = '';
         seen = key;
         paint(current);
-        if (form && !settings().hidden) openWin();
+        if (form && !settings().hidden) hasIntro() ? closeWin() : openWin();
     } else paint(current);
+    shownLv = v.started ? v.lv : null;
+    // เหตุฉุกเฉินใหม่: เตือนครั้งเดียว (เปิดแชตที่มีเหตุค้างอยู่ก็เตือน)
+    const alarm = v.emg && !v.emg.done ? v.emg.id : '';
+    if (alarm && alarm !== shownAlarm) {
+        playAlarm(v.emg);
+        toastr.warning(`${v.emg.title} · แตะดาบเพื่อเลือกภายใน ${v.emg.left} คำตอบ`, '⚠️ เหตุฉุกเฉิน');
+    }
+    shownAlarm = alarm;
     drawFace();
     badge(v);
     place();
@@ -429,6 +486,10 @@ function init() {
     eventSource.on(eventTypes.CHAT_CHANGED, () => {
         unseen = false;
         seen = painted = '';
+        shownLv = null;
+        freshReply = -1;
+        shownAlarm = '';
+        clearFx();
         win.hidden = true;
         Object.assign(ui, { tab: 0, screen: null, open: '', pick: null, draft: null, msg: '' });
         // แชตที่เปิดค้างไว้: แก้เฉพาะคำตอบล่าสุด
@@ -436,6 +497,7 @@ function init() {
         later();
     });
     eventSource.on(eventTypes.MESSAGE_RECEIVED, index => {
+        freshReply = Number(index);
         sow(Number(index));
         scrub(Number(index));
     });
