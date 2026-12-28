@@ -4,6 +4,7 @@ import { renderPanel } from './panel.js';
 import { runForm } from './form.js';
 import { swordFace, setSwordImage, readPicture, PANEL_CSS, FORM_CSS } from './assets.js';
 import { playAbsorb, playSteal, playLevelUp, playAlarm, clearFx } from './fx.js';
+import { setTheme } from './theme.js';
 
 const KEY = 'sword_hud';
 const IDS = 'sword_hud_ids';
@@ -13,6 +14,7 @@ const START = /<sword_start\s*\/?>/i;
 const ASK = '[ระบบดาบ] ข้อความล่าสุดไม่มีบล็อกสถานะที่ใช้ได้ ตอบกลับด้วยบล็อก <sword_status> ... </sword_status> ตามรูปแบบที่กำหนดเพียงอย่างเดียว คำนวณจากค่าล่าสุดและเหตุการณ์ในข้อความล่าสุด ห้ามเขียนเนื้อเรื่องหรือคำอธิบายอื่น';
 const SIZE = 58;
 const ctx = () => SillyTavern.getContext();
+const PAW = '<svg width="20" height="20" viewBox="-26 -24 52 52" aria-hidden="true" fill="currentColor"><ellipse cx="0" cy="12" rx="15" ry="13"/><circle cx="-17" cy="-6" r="7"/><circle cx="-6" cy="-15" r="7"/><circle cx="8" cy="-15" r="7"/><circle cx="19" cy="-5" r="7"/></svg>';
 const icon = path => `<svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${path}</svg>`;
 
 let head, win, trash, root, drag = null, unseen = false, seen = '', painted = '';
@@ -33,6 +35,8 @@ function card() {
     return c.groupId || c.characterId === undefined ? null : c.characters[c.characterId] ?? null;
 }
 const cardCfg = () => card()?.data?.extensions?.[KEY] ?? null;
+// เปิดไว้เป็นค่าเริ่มต้น ปิดได้จากปุ่มอุ้งเท้าในหน้าต่างหรือเมนูไม้กายสิทธิ์
+const themeOn = () => !!cardCfg() && settings().theme !== false;
 const isSwordChat = () => !!card() && (!!cardCfg() || ctx().chat.some(m => STATUS.test(m.mes) || START.test(m.mes)));
 
 // ---------- ข้อมูลในไฟล์แชต ----------
@@ -312,6 +316,10 @@ function badge(known) {
 }
 
 function refresh() {
+    setTheme(themeOn());
+    const paw = win.querySelector('.sword-hud-theme');
+    paw.hidden = !cardCfg();
+    paw.setAttribute('aria-pressed', String(themeOn()));
     const active = isSwordChat();
     head.hidden = !active || settings().hidden;
     if (!active) {
@@ -394,6 +402,13 @@ function overTrash() {
     return Math.hypot(a.left + a.width / 2 - t.left - t.width / 2, a.top + a.height / 2 - t.top - t.height / 2) < 56;
 }
 
+function flipTheme() {
+    settings().theme = settings().theme === false;
+    ctx().saveSettingsDebounced();
+    refresh();
+    if (!cardCfg()) toastr.info('ธีมแมวดำจะขึ้นตอนเปิดการ์ดดาบ');
+}
+
 function build() {
     head = document.createElement('button');
     head.id = 'sword-hud-head';
@@ -405,6 +420,7 @@ function build() {
     win.id = 'sword-hud-win';
     win.hidden = true;
     win.innerHTML = '<div class="sword-hud-bar"><span>สถานะดาบ</span>'
+        + `<button type="button" class="sword-hud-btn sword-hud-theme" title="ธีมแมวดำ" aria-label="ธีมแมวดำ เปิดปิด">${PAW}</button>`
         + `<button type="button" class="sword-hud-btn sword-hud-refresh" title="ขอสถานะใหม่" aria-label="ขอสถานะใหม่">${icon('<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/>')}</button>`
         + `<button type="button" class="sword-hud-btn sword-hud-edit" title="แก้ค่า" aria-label="แก้ค่า">${icon('<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/>')}</button>`
         + `<button type="button" class="sword-hud-btn sword-hud-close" title="ปิด" aria-label="ปิดหน้าต่าง">${icon('<path d="M6 6l12 12M18 6L6 18"/>')}</button>`
@@ -415,6 +431,7 @@ function build() {
     document.body.append(win, head, trash);
     root = win.querySelector('.sword-hud-body').attachShadow({ mode: 'open' });
     win.querySelector('.sword-hud-close').addEventListener('click', closeWin);
+    win.querySelector('.sword-hud-theme').addEventListener('click', flipTheme);
     win.querySelector('.sword-hud-refresh').addEventListener('click', act.refreshStatus);
     win.querySelector('.sword-hud-edit').addEventListener('click', () => act.screen(ui.screen === 'edit' ? null : 'edit'));
     // ไม่ให้ SillyTavern ตีความการแตะในหน้าต่างว่าเป็นการแตะนอกเมนู
@@ -476,7 +493,13 @@ function build() {
         refresh();
         if (!isSwordChat()) toastr.info('แชตนี้ไม่ใช่การ์ดดาบ จึงไม่มีแชทเฮด');
     });
-    document.getElementById('extensionsMenu')?.append(item);
+    const themeItem = document.createElement('div');
+    themeItem.id = 'sword-hud-theme-menu';
+    themeItem.className = item.className;
+    themeItem.tabIndex = 0;
+    themeItem.innerHTML = '<div class="extensionsMenuExtensionButton">🐾</div><span>ธีมแมวดำ เปิด/ปิด</span>';
+    themeItem.addEventListener('click', flipTheme);
+    document.getElementById('extensionsMenu')?.append(item, themeItem);
 }
 
 function init() {
