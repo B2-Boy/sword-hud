@@ -135,9 +135,11 @@ export const money = n => `${Number(n).toLocaleString('en-US')} G`;
 // มอนที่เป็นเป้าของใบประกาศหายาก: ชิงสกิลได้เฉพาะตัวที่ล้มตอนถือเควสต์
 const rareTargets = cfg => new Set(cfg.quests.filter(q => q.rare && q.kill).map(q => q.kill));
 // สกิลที่มีจริง = ของดาบ + สกิลเนื้อเรื่องที่บอทเพิ่มเอง (สกิลมอนต้องมาจากช่วงชิงเท่านั้น)
+// การ์ดตามมังงะ (absorb): บอทให้สกิลเองไม่ได้ รับเฉพาะสกิลเริ่มต้นหรือสกิลตอนเกิดใหม่ที่การ์ดรู้จัก (เผื่อบล็อกแรกลืมใส่) ที่ Lv.1
 function ownedSkills(S, cfg) {
     const special = new Set([...monsterSkills(cfg), ...cfg.recipes.map(r => r.name), ...(cfg.absorb ? [HUNTING] : [])]);
-    const extras = parseSkills(S.fields.skills).filter(([n]) => !S.skills.has(n) && !S.removed.has(n) && !special.has(n));
+    let extras = parseSkills(S.fields.skills).filter(([n]) => !S.skills.has(n) && !S.removed.has(n) && !special.has(n));
+    if (cfg.absorb) extras = extras.filter(([n]) => Object.hasOwn(cfg.skills, n)).map(([n]) => [n, 1]);
     return new Map([...S.skills, ...extras]);
 }
 

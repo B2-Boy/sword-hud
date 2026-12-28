@@ -47,8 +47,15 @@ const adapt = m => ({
     hunt: readData(m).sword_hunt ?? null, seed: readData(m).seed, statusTs: readData(m).status_ts ?? 0, anchors: m[IDS] ?? [],
 });
 
+// ตอนปัดขอคำตอบใหม่ SillyTavern ชี้ swipe_id ไปช่องที่ยังไม่มีคำตอบ ข้อความที่ค้างอยู่เป็นของเก่าและช่องใหม่ยังไม่มีเมล็ดสุ่ม
+// ถ้านับจะได้สกิลครบทุกตัวแบบหลอก จึงไม่อ่านข้อความนั้นจนกว่าคำตอบใหม่จะมา
+const swiping = () => {
+    const m = ctx().chat.at(-1);
+    return !!m && !m.is_user && Array.isArray(m.swipes) && (m.swipe_id ?? 0) >= m.swipes.length;
+};
 function snapshot(upTo) {
     const messages = ctx().chat.map(adapt), cfg = makeCfg(cardCfg());
+    if (swiping()) Object.assign(messages.at(-1), { isSystem: true, mes: '', hunt: null });
     return { messages, cfg, S: compute({ messages, journal: journal(), cfg, upTo: upTo ?? messages.length - 1 }) };
 }
 function view() {
@@ -265,6 +272,8 @@ function refresh() {
         seen = painted = '';
         return;
     }
+    // ระหว่างรอคำตอบจากการปัด ค้างหน้าจอเดิมไว้ ไม่คิดใหม่และไม่แจ้งเตือน
+    if (swiping() && seen) return place();
     const current = view(), v = current.v;
     const form = isForm(v);
     const m = ctx().chat[v.statusAt];
