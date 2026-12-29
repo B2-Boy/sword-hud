@@ -933,7 +933,7 @@ export function viewOf(S, messages, cfg) {
         steal: !!cfg.steal,
         tried: live && cfg.steal && !weekly ? S.foes.filter(p => S.tried.has(p.name)).map(p => p.name) : [],
         loc: d.loc || '-', time: d.time || '-', mode: d.mode || 'ปกติ', cores: cfg.full && cfg.absorb ? S.stones : num(d.cores, 0),
-        mood: d.mood || '-', dice: has(d.dice) ? d.dice : '', notice: has(d.notice) ? d.notice : '', quest: has(d.quest) ? d.quest : '',
+        mood: d.mood || '-', dice: has(d.dice) ? d.dice : '', notice: has(d.notice) && !falseLevelUp(d.notice, lv, S.expFixed || S.rejected.length > 0, skills.map(s => s.name)) ? d.notice : '', quest: has(d.quest) ? d.quest : '',
         choices: String(d.choices ?? '').split(/[|｜]/).map(x => x.trim()).filter(has),
         lv,
         exp: [S.over.exp ?? pair(d.exp, 0)[0], pair(d.exp, lv * 100)[1] || lv * 100],
@@ -1054,6 +1054,14 @@ const STOLE = /ช่วงชิง[^】]{0,80}?(สำเร็จ|ล้ม�
 const CHANCE = /มีโอกาส|โอกาส(ที่จะ)?ช่วงชิง/;
 
 // hunt = ผลช่วงชิงที่บอทได้รับก่อนเขียนคำตอบนี้ (null = ยังไม่มีการช่วงชิง ผลใด ๆ จึงแต่งเอง)
+// บอทไม่รู้ว่ามอนไม่ถูกนับจนกว่าจะถึงตาถัดไป ประกาศดาบเลเวลอัปของตานั้นจึงอาจไม่จริง
+function falseLevelUp(text, lv, capped, skills) {
+    if (!/เลเวล|\blv|level/i.test(text) || !/อัป|อัพ|เพิ่มเป็น|ขึ้นเป็น|level\s*up/i.test(text)) return false;
+    if (/ฟราน|สกิล|ยังไม่|ต้อง/.test(text) || [...skills].some(n => text.includes(n))) return false;
+    const claimed = Math.max(0, ...[...text.matchAll(/(?:เลเวล|\blv|level|→)[^\d\n]{0,20}(\d+)/gi)].map(x => Number(x[1])));
+    return claimed ? claimed > lv : capped;
+}
+
 function madeUp(text, hunt, owned, skills, absorbing) {
     if (CHANCE.test(text)) return false;
     const named = [...skills].filter(n => text.includes(n));
@@ -1069,7 +1077,7 @@ function madeUp(text, hunt, owned, skills, absorbing) {
     return named.some(n => !owned.has(n)) || (!hunt.log?.length && /ช่วงชิง/.test(text) && /สำเร็จ/.test(text));
 }
 
-// ตัดผลช่วงชิงที่บอทเขียนเองออกจากคำตอบ (ทั้งในเนื้อเรื่องและบรรทัด notice)
+// ตัดผลช่วงชิงและเลเวลอัปที่บอทเขียนเองออกจากคำตอบ (ทั้งในเนื้อเรื่องและบรรทัด notice)
 // S = สถานะก่อนคำตอบนี้, own = ผลช่วงชิงที่กดบนคำตอบนี้แล้ว (บอทอาจเขียนต่อหลังกด)
 export function scrubClaims(mes, S, hunt, cfg, own = null, seed, rule = 0) {
     const fields = parseFields(statusBlock(mes) ?? '');
@@ -1079,12 +1087,11 @@ export function scrubClaims(mes, S, hunt, cfg, own = null, seed, rule = 0) {
     const result = known.length ? { log: known.flatMap(h => h.log ?? []) } : null;
     const owned = new Map([...S.skills, ...(own?.log ?? []).map(e => [e.name, e.lv])]);
     // การ์ดตามมังงะ: มอนที่ตายในคำตอบนี้ ดาบได้สกิลของมันจริง
-    if (cfg.absorb) {
-        const after = structuredClone(S);
-        applyStatus(after, { mes, seed, rule }, Infinity, cfg);
-        for (const [name, lv] of after.skills) if (!owned.has(name)) owned.set(name, lv);
-    }
-    const fake = text => madeUp(text, result, owned, skills, cfg.absorb);
+    const after = Object.assign(structuredClone(S), { expFixed: false, rejected: [] });
+    applyStatus(after, { mes, seed, rule }, Infinity, cfg);
+    if (cfg.absorb) for (const [name, lv] of after.skills) if (!owned.has(name)) owned.set(name, lv);
+    const lv = curLv(after), capped = after.expFixed || after.rejected.length > 0;
+    const fake = text => madeUp(text, result, owned, skills, cfg.absorb) || falseLevelUp(text, lv, capped, skills);
     const cut = [];
     let note = !cfg.absorb && prey.length && !own ? '【ผู้ประกาศ】 ตรวจพบเป้าหมายที่ช่วงชิงได้ รออาจารย์สั่งช่วงชิง' : '';
     const prose = part => part.replace(ANNOUNCE, unit => {
@@ -1099,7 +1106,8 @@ export function scrubClaims(mes, S, hunt, cfg, own = null, seed, rule = 0) {
         let dropping = false;
         const keep = (wrapped ? body.trim().slice(1, -1) : body).split(/\s*[,，]\s*/).filter(part => {
             // รายการสกิลที่ต่อจากประกาศปลอม เช่น "ได้รับสกิล: ก Lv.1, ข Lv.1"
-            dropping = (dropping && [...skills].some(n => part.trim().startsWith(n))) || fake(part);
+            // และค่าที่ต่อท้ายประกาศเลเวลอัปปลอม เช่น "MP สูงสุด +5, SP +1"
+            dropping = (dropping && ([...skills].some(n => part.trim().startsWith(n)) || /^(MP|HP|SP|ATK|DEF|แต้มสกิล|พลังเวท)/i.test(part.trim()))) || fake(part);
             if (dropping) cut.push(part);
             return !dropping;
         }).join(', ');
